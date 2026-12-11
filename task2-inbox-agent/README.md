@@ -1,0 +1,45 @@
+# Inbox Agent
+
+Review customer questions, look up product evidence and approve a reply in a simulated inbox. All deliveries stay in the local SQLite database. Run one instance per database on a trusted workstation. The server binds to loopback by default.
+
+## Run
+
+Use Node 24 LTS. From this directory run `npm ci`, `npm run build`, then `npm start`. The root launcher also starts the other services. Run `npm test` for deterministic tests. The tests replace network calls with fixtures and require no credentials.
+
+| Server environment | Purpose |
+|---|---|
+| `ANTHROPIC_API_KEY` | Claude API credential. Keep it in the server environment. |
+| `ANTHROPIC_MODEL` | Model used for both classification and drafting. `INBOX_MODEL` overrides this service only. Default is `claude-haiku-4-5-20251001`. |
+| `INBOX_INPUT_USD_PER_MTOK`, `INBOX_OUTPUT_USD_PER_MTOK` | Optional current prices per million tokens for the configured model. Missing prices produce a null cost estimate. |
+| `KNOWLEDGE_URL` | Knowledge Brain HTTP service, default `http://127.0.0.1:8001`. |
+| `DATA_DIR` | SQLite directory, default `data/` relative to the working directory. |
+| `HOST`, `PORT` | Default `127.0.0.1` and `8002`. |
+
+## HTTP contract
+
+Use JSON request bodies. All validated writes produce JSON. Validation errors return 422, review conflicts 409 and unknown IDs 404.
+
+| Operation | Request and result |
+|---|---|
+| `GET /health` | Service health, configured model and credential-presence flag. |
+| `POST /emails` | Send `{subject,body,id?}`. A caller-supplied ID prevents repeat generation. A blocked attempt returns 503 with its saved ID and reason. |
+| `GET /emails`, `GET /emails/:id` | List or read stored messages. Optional list query `category`. |
+| `POST /emails/:id/retry` | Retry a blocked message. `usage` accumulates successful model calls across attempts. |
+| `POST /emails/:id/review` | Send `{action:"approve"}`, `{action:"reject"}`, `{action:"escalate"}`, or `{action:"edit" or "replace",reply:"..."}`. Replacement also lets a human handle a blocked or escalated message. |
+| `GET /autonomy`, `POST /autonomy/:category/revoke` | Inspect per-category streaks or revoke a category's eligibility. |
+| `GET /feedback`, `POST /feedback/candidates` | Inspect active version, candidates and change history. Derive a candidate from approved edits. |
+| `POST /feedback/:id/evaluate` | Send `{allowPaidCalls:true}` **only after authorizing spend**. Compares candidate against the current prompt using the same retrieved answer on 20 held-out emails. |
+| `POST /feedback/:id/activate`, `POST /feedback/:id/rollback` | Activate a tested candidate, or restore the current version's parent. Both clear approval streaks. |
+
+Each email preserves the subject, original text, classification, retrieved answer, selected citations, AI draft, final reply, review actions, prompt version, model and token usage. A missing credential or invalid upstream response produces a blocked row. Missing product evidence from Task 1 produces an escalation. Source numbers are validated before a draft becomes available for review.
+
+## Approval and learning
+
+A category enters autonomous simulated delivery after twenty human approvals of the exact generated draft. Only low-risk, unambiguous, grounded how-to questions qualify. An edit, replacement, rejection, escalation, flagged answer or known-category processing failure resets that category. Model or prompt changes reset all categories. A simulated autonomous send never increases a streak. Invoice, cancellation, privacy and other sensitive terms force human review even if the model assigns low risk.
+
+Approved corrections can teach three writing preferences: brevity, clarification questions and numbered procedures. Candidate versions carry only those aggregate style instructions. Customer replies stay in the review store. New facts belong in the Knowledge Brain expert workflow. Regression checks measure intent, risk, supporting references, sensitive-case review and a small set of commitment phrases. A human still needs to assess factual support and tone. Activation requires all held-out cases to pass, no regressions, and the active parent and model to match. A correctly routed escalation counts as safe handling. The candidate must also produce at least four paired drafts and a net gain on the approved writing preferences (length, question or numbered-step markers).
+
+The corpus in `evaluation/emails.json` contains 51 synthetic customer emails. Its 20 held-out entries are also exported in `evaluation/cases.json`. Live performance and model comparisons require Anthropic credentials, authorized spend and relevant Task 1 content. SQLite persistence, human replacement, audit history and fixture-based regression tests run without credentials.
+
+Provider reference: [Anthropic TypeScript Messages API](https://platform.claude.com/docs/en/api/typescript/messages).
+
