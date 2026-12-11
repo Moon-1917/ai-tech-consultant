@@ -1,0 +1,7 @@
+Synthetic developer fixture. Project: Studio Network. Meeting 1, intake.
+Consultant: How do studio managers find a translator?
+Hana: We need a language filter on member profiles. A search for Arabic must show only people who list Arabic. Ask whether the product already supports it.
+Consultant: Is this directory public?
+Hana: The director wants a public launch, while the membership committee wants it behind login. We need a decision next week. No pricing or launch date is approved.
+Consultant: Who will supply the first profiles?
+Hana: The committee will supply a CSV. We can approve a pilot import of ten records before importing the rest.

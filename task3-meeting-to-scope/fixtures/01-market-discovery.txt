@@ -1,0 +1,7 @@
+Synthetic developer fixture. Project: North Pier Market. Meeting 1, discovery.
+Consultant: How will visitors choose a vendor?
+Marisa: They travel by train, so let them filter vendors by station. We want one station selector.
+Consultant: What would you accept as done?
+Marisa: Pick East Pier and only East Pier vendors appear. The vendor names and addresses already exist in a CSV.
+Consultant: Who can update the list?
+Marisa: Only the market manager. Ask us about station names before importing. Sponsor banners are outside this launch.

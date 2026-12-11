@@ -1,0 +1,161 @@
+"""Typed handoffs between the meeting agents, the review UI, and the export layer."""
+from typing import Annotated, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+Text = Annotated[str, StringConstraints(min_length=1, max_length=3000)]
+ReqId = Annotated[str, StringConstraints(pattern=r"^R-[1-9]\d*$")]
+TaskId = Annotated[str, StringConstraints(pattern=r"^T-[1-9]\d*$")]
+
+
+class Intake(Strict):
+    project: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+    title: Annotated[str, StringConstraints(min_length=1, max_length=160)]
+    transcript: Annotated[str, StringConstraints(min_length=1, max_length=240000)]
+
+
+class Finding(Strict):
+    observation: Text
+    quote: Text
+
+
+class Findings(Strict):
+    facts: list[Finding]
+    questions: list[Text]
+
+
+class Requirement(Strict):
+    id: ReqId
+    description: Text
+    kind: Literal["functional", "nonfunctional"]
+    acceptance: Text
+    quote: Text
+
+
+class Removal(Strict):
+    requirement_id: ReqId
+    quote: Text
+
+
+class Scope(Strict):
+    objectives: list[Text]
+    requirements: list[Requirement] = Field(max_length=40)
+    deliverables: list[Text]
+    exclusions: list[Text]
+    constraints: list[Text]
+    assumptions: list[Text]
+    questions: list[Text]
+    removals: list[Removal]
+
+
+class Source(BaseModel):
+    title: str
+    url: str
+
+
+class Capability(Strict):
+    requirement_id: ReqId
+    status: Literal["answered", "escalated"]
+    answer: str
+    sources: list[Source]
+
+
+class WorkItem(Strict):
+    id: TaskId
+    description: Text
+    requirements: list[ReqId] = Field(min_length=1)
+    approach: Literal["configuration", "custom", "discovery"]
+    low_hours: float = Field(gt=0, le=10000, allow_inf_nan=False)
+    high_hours: float = Field(gt=0, le=10000, allow_inf_nan=False)
+    dependencies: list[TaskId]
+    complexity: Literal["low", "medium", "high"]
+    assumptions: list[Text]
+
+    @model_validator(mode="after")
+    def ordered_range(self) -> Self:
+        if self.low_hours > self.high_hours:
+            raise ValueError("Low hours exceed high hours")
+        return self
+
+
+class Estimate(Strict):
+    tasks: list[WorkItem] = Field(max_length=120)
+
+    @model_validator(mode="after")
+    def valid_dependencies(self) -> Self:
+        seen = set()
+        for task in self.tasks:
+            if task.id in seen or not set(task.dependencies) <= seen:
+                raise ValueError("Task IDs must be unique with prerequisites listed first")
+            seen.add(task.id)
+        return self
+
+
+class Validation(Strict):
+    contradictions: list[Text]
+    missing_information: list[Text]
+    unverified_claims: list[Text]
+    quote_extra: list[ReqId]
+
+
+class Proposal(Strict):
+    business_summary: Text
+    solution: Text
+    deliverables: list[Text]
+    timeline_assumptions: Text
+    commercial_assumptions: list[Text]
+    next_steps: list[Text]
+
+
+class Changes(Strict):
+    unchanged: list[ReqId]
+    modified: list[ReqId]
+    new: list[ReqId]
+    removed: list[ReqId]
+
+
+class Document(Strict):
+    scope: Scope
+    capabilities: list[Capability]
+    estimate: Estimate
+    proposal: Proposal
+    changes: Changes
+    validation: Validation
+
+
+class Review(Strict):
+    revision: int = Field(ge=0)
+    action: Literal["submit", "edit", "approve", "reject"]
+    note: str = Field(default="", max_length=3000)
+    document: Document | None = None
+
+
+class MeetingSummary(Strict):
+    id: str
+    project: str
+    title: str
+    version: int
+    revision: int
+    status: Literal["received", "processing", "draft", "review", "approved", "rejected", "blocked", "failed"]
+    stage: str | None
+    error: str | None
+    created_at: str
+    updated_at: str
+
+
+class HistoryItem(Strict):
+    revision: int
+    action: str
+    at: str
+    note: str
+
+
+class MeetingDetail(MeetingSummary):
+    transcript: str
+    document: Document | None
+    history: list[HistoryItem]

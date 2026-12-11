@@ -1,0 +1,6 @@
+Synthetic developer fixture. Project: North Pier Market. Meeting 2, follow-up.
+Marisa: Change our station filter to support choosing two stations at once. East Pier or Park Row should show vendors for either station.
+Consultant: Do we keep manager-only updates?
+Marisa: Yes, exactly as agreed. We now want sponsor banners too. Those were excluded originally. Give us a separate quote before including them.
+Consultant: Who supplies the banner dimensions?
+Marisa: Undecided. Ask the sponsor; do not assume a size.

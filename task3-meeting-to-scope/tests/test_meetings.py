@@ -1,0 +1,215 @@
+import copy
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+import main
+import store
+import workflow
+from models import Estimate, Scope
+
+
+INPUT = {"project": "Fixture Garden", "title": "Discovery", "transcript": "Please add a city filter."}
+REQUIREMENT = {"id": "R-1", "description": "Filter results by city", "kind": "functional",
+               "acceptance": "Selecting a city limits results.", "quote": INPUT["transcript"]}
+SCOPE = {"objectives": ["Improve discovery"], "requirements": [REQUIREMENT], "deliverables": ["City filter"],
+         "exclusions": [], "constraints": [], "assumptions": [], "questions": [], "removals": []}
+TASK = {"id": "T-1", "description": "Configure city filter", "requirements": ["R-1"], "approach": "configuration",
+        "low_hours": 2, "high_hours": 4, "dependencies": [], "complexity": "low", "assumptions": ["Clean city data"]}
+VALIDATION = {"contradictions": [], "missing_information": [], "unverified_claims": [], "quote_extra": []}
+PROPOSAL = {"business_summary": "Improve discovery", "solution": "Add the filter", "deliverables": ["Filter"],
+            "timeline_assumptions": "Allow review time", "commercial_assumptions": [], "next_steps": ["Confirm"]}
+BRAIN = {"status": "answered", "answer": "A city filter is documented in this test.",
+         "sources": [{"title": "Test fixture", "url": "https://example.org/test-city-filter"}]}
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    with TestClient(main.app) as c:
+        yield c
+
+
+@pytest.fixture
+def mocked(monkeypatch):
+    log = []
+    outputs = {"scope": copy.deepcopy(SCOPE), "estimate": {"tasks": [copy.deepcopy(TASK)]},
+               "validate": copy.deepcopy(VALIDATION), "proposal": copy.deepcopy(PROPOSAL)}
+
+    async def generate(*, task, payload, schema, **kwargs):
+        role = task.split(".")[1]
+        log.append((role, payload))
+        if role == "analyst":
+            text = payload["passage"][:100]
+            return schema.model_validate({"facts": [{"observation": text, "quote": text}], "questions": []})
+        return schema.model_validate(outputs[role])
+
+    def brain(request):
+        log.append(("knowledge", str(request.url)))
+        assert request.method == "POST" and request.url.path == "/query"
+        return httpx.Response(200, json=BRAIN)
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(workflow, "generate", generate)
+    monkeypatch.setattr(workflow.httpx, "AsyncClient",
+                        lambda **kwargs: original(**kwargs, transport=httpx.MockTransport(brain)))
+    return outputs, log
+
+
+def create(client, **fields):
+    response = client.post("/meetings", json={**INPUT, **fields})
+    assert response.status_code == 201
+    return response.json()["id"]
+
+
+def draft(client, mid):
+    response = client.post(f"/meetings/{mid}/process")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def review(client, mid, action, rev, **fields):
+    return client.post(f"/meetings/{mid}/review", json={"action": action, "revision": rev, **fields})
+
+
+def test_intake_and_missing_key(client):
+    assert client.get("/health").json() == {"status": "ok"}
+    mid = create(client)
+    assert client.get("/meetings").json()[0]["id"] == mid
+    assert client.post(f"/meetings/{mid}/process").status_code == 503
+    saved = client.get(f"/meetings/{mid}").json()
+    assert saved["status"] == "blocked" and saved["transcript"] == INPUT["transcript"]
+    assert saved["document"] is None
+
+
+def test_draft_handoffs_and_approval(client, mocked):
+    mid = create(client)
+    d = draft(client, mid)
+    assert d["status"] == "draft"
+    assert [role for role, _ in mocked[1]] == ["analyst", "scope", "knowledge", "estimate", "validate", "proposal"]
+    doc = d["document"]
+    assert doc["changes"] == {"new": ["R-1"], "modified": [], "removed": [], "unchanged": []}
+    for kind in ("scope", "estimate"):
+        assert client.get(f"/meetings/{mid}/export/{kind}").status_code == 200
+    export = f"/meetings/{mid}/export/proposal"
+    assert client.get(export).status_code == 409
+    assert review(client, mid, "approve", 1).status_code == 409
+    assert review(client, mid, "submit", 1).json()["status"] == "review"
+    assert review(client, mid, "approve", 1).status_code == 409
+    assert review(client, mid, "approve", 2).json()["status"] == "approved"
+    assert "Improve discovery" in client.get(export).text
+    doc["proposal"]["next_steps"] = ["Review city data"]
+    assert review(client, mid, "edit", 3, document=doc).json()["status"] == "draft"
+    assert client.get(export).status_code == 409
+    assert client.get(f"/meetings/{mid}/history/1").json()["proposal"]["next_steps"] == ["Confirm"]
+
+
+def test_followup_keeps_prior_and_agreed_scope(client, mocked):
+    first = create(client)
+    draft(client, first)
+    review(client, first, "submit", 1)
+    review(client, first, "approve", 2)
+    second = create(client, title="Change request", transcript="Switch from cities to regions.")
+    mocked[0]["scope"]["requirements"][0].update(quote="Switch from cities to regions.", description="Filter by region")
+    d = draft(client, second)
+    assert d["version"] == 2 and d["document"]["changes"]["modified"] == ["R-1"]
+    payload = [p for role, p in mocked[1] if role == "validate"][-1]
+    assert payload["last_approved_scope"]["requirements"][0]["description"] == "Filter results by city"
+    assert client.get(f"/meetings/{first}").json()["status"] == "approved"
+
+
+def test_refuse_removed_requirement_without_evidence(client, mocked):
+    first = create(client)
+    draft(client, first)
+    mid = create(client, transcript="Can I see a preview?")
+    mocked[0]["scope"]["requirements"] = []
+    response = client.post(f"/meetings/{mid}/process")
+    assert response.status_code == 502 and "removal" in response.text
+    assert client.get(f"/meetings/{mid}").json()["document"] is None
+
+
+def test_adversarial_edit_rejected(client, mocked):
+    mid = create(client)
+    doc = draft(client, mid)["document"]
+    doc["capabilities"][0]["answer"] = "Uncited human override"
+    assert review(client, mid, "edit", 1, document=doc).status_code == 422
+    assert review(client, mid, "submit", 1).status_code == 200
+    assert review(client, mid, "reject", 2, note="Budget uncertain").json()["status"] == "rejected"
+    assert client.get(f"/meetings/{mid}/export/proposal").status_code == 409
+
+
+def test_cross_project_and_ordering(client, mocked):
+    unfinished = create(client)
+    second = create(client, title="Follow-up")
+    assert client.post(f"/meetings/{second}/process").status_code == 409
+    other = create(client, project="Another client")
+    assert draft(client, other)["version"] == 1
+    assert client.post(f"/meetings/{other}/process").status_code == 409
+    assert client.get(f"/meetings/{unfinished}").json()["status"] == "received"
+
+
+def test_revised_requirement_requires_fresh_grounding(client, mocked):
+    mid = create(client)
+    doc = draft(client, mid)["document"]
+    doc["scope"]["requirements"][0]["description"] = "Discover filtering options for cities"
+    assert review(client, mid, "edit", 1, document=doc).status_code == 422
+    doc["estimate"]["tasks"][0]["approach"] = "discovery"
+    result = review(client, mid, "edit", 1, document=doc)
+    assert result.status_code == 200
+    assert result.json()["document"]["capabilities"][0]["status"] == "escalated"
+
+
+def test_long_chunking(client, mocked):
+    transcript = "Discussed details.\n" * 800 + INPUT["transcript"]
+    mid = create(client, transcript=transcript)
+    draft(client, mid)
+    seen = [payload["passage"] for role, payload in mocked[1] if role == "analyst"]
+    assert len(seen) == 2 and seen[-1].endswith(INPUT["transcript"])
+    assert max(map(len, seen)) <= 10000
+
+
+def test_estimate_consistency(client, mocked):
+    mocked[0]["estimate"]["tasks"][0]["requirements"] = ["R-2"]
+    mid = create(client)
+    assert client.post(f"/meetings/{mid}/process").status_code == 502
+    assert client.get(f"/meetings/{mid}").json()["status"] == "failed"
+
+
+@pytest.mark.parametrize("invalid", ["", " ", "a" * 240001])
+def test_transcript_bounds(client, invalid):
+    assert client.post("/meetings", json={**INPUT, "transcript": invalid}).status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [
+    httpx.Response(503), httpx.Response(200, json={"status": "answered", "answer": "Maybe", "sources": []}),
+    httpx.Response(200, text="Malformed")])
+async def test_brain_failure_aborts_estimate(response):
+    async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(lambda _: response)) as c:
+        with pytest.raises(workflow.WorkflowError):
+            await workflow.lookup(c, Scope.model_validate(SCOPE).requirements[0])
+
+
+def test_dependency_cycle_and_range_rejected():
+    with pytest.raises(ValueError):
+        Estimate.model_validate({"tasks": [{**TASK, "dependencies": ["T-1"]}]})
+    with pytest.raises(ValueError):
+        Estimate.model_validate({"tasks": [{**TASK, "high_hours": 1}]})
+
+
+def test_ungrounded_configuration_blocked():
+    s = Scope.model_validate(SCOPE)
+    e = Estimate.model_validate({"tasks": [TASK]})
+    with pytest.raises(workflow.WorkflowError, match="lacks cited evidence"):
+        workflow.validate_plan(s, [], e, workflow.Validation.model_validate(VALIDATION))
+
+
+def test_leases_prevent_duplicate_execution(client):
+    mid = create(client)
+    *_, lease = store.begin(mid)
+    assert client.post(f"/meetings/{mid}/process").status_code == 409
+    assert not store.finish(mid, "expired-lease", "failed", error="outdated")
+    store.finish(mid, lease, "failed", error="test")
+    assert client.get(f"/meetings/{mid}").json()["status"] == "failed"
