@@ -9,6 +9,7 @@ class Strict(BaseModel):
 
 
 Text = Annotated[str, StringConstraints(min_length=1, max_length=3000)]
+Transcript = Annotated[str, StringConstraints(strip_whitespace=False, pattern=r"\S", min_length=1, max_length=240000)]
 ReqId = Annotated[str, StringConstraints(pattern=r"^R-[1-9]\d*$")]
 TaskId = Annotated[str, StringConstraints(pattern=r"^T-[1-9]\d*$")]
 
@@ -16,7 +17,7 @@ TaskId = Annotated[str, StringConstraints(pattern=r"^T-[1-9]\d*$")]
 class Intake(Strict):
     project: Annotated[str, StringConstraints(min_length=1, max_length=100)]
     title: Annotated[str, StringConstraints(min_length=1, max_length=160)]
-    transcript: Annotated[str, StringConstraints(min_length=1, max_length=240000)]
+    transcript: Transcript
 
 
 class Finding(Strict):
@@ -70,8 +71,8 @@ class WorkItem(Strict):
     description: Text
     requirements: list[ReqId] = Field(min_length=1)
     approach: Literal["configuration", "custom", "discovery"]
-    low_hours: float = Field(gt=0, le=10000, allow_inf_nan=False)
-    high_hours: float = Field(gt=0, le=10000, allow_inf_nan=False)
+    low_hours: float = Field(gt=0, le=10000, allow_inf_nan=False, strict=True)
+    high_hours: float = Field(gt=0, le=10000, allow_inf_nan=False, strict=True)
     dependencies: list[TaskId]
     complexity: Literal["low", "medium", "high"]
     assumptions: list[Text]
@@ -156,7 +157,7 @@ class HistoryItem(Strict):
 
 
 class MeetingDetail(MeetingSummary):
-    transcript: str
+    transcript: Transcript
     document: Document | None
     history: list[HistoryItem]
     previous_requirements: list[Requirement]

@@ -116,6 +116,8 @@ def export(meeting_id: str, kind: Literal["scope", "estimate", "proposal"]):
         lines += ["## Estimated timeline", "", p.timeline_assumptions, ""]
         lines += section("Commercial assumptions", p.commercial_assumptions)
         lines += section("Next steps", p.next_steps)
-        lines += section("Items requiring a separate quote", doc.validation.quote_extra)
+        extras = set(doc.validation.quote_extra)
+        lines += section("Items requiring a separate quote", [
+            f"{r.id}. {r.description}" for r in doc.scope.requirements if r.id in extras])
     return PlainTextResponse("\n".join(lines), media_type="text/markdown",
                              headers={"Content-Disposition": f'attachment; filename="{kind}-v{meeting["version"]}.md"'})

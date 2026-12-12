@@ -109,8 +109,13 @@ def begin(mid):
                               """, (row["project"], row["version"] - 1)).fetchone()
         if previous and not previous["document"]:
             raise HTTPException(409, "Process the preceding meeting in this project first")
-        approved = db.execute("""SELECT document FROM meetings WHERE project=? AND version<?
-                              AND status='approved' ORDER BY version DESC LIMIT 1""",
+        # Editing returns a meeting to draft. The previous sign-off still defines
+        # agreed work until a newer project version or revision is approved.
+        approved = db.execute("""SELECT h.snapshot AS document FROM meetings m
+                              JOIN history h ON h.meeting_id=m.id
+                              WHERE m.project=? AND m.version<? AND h.action='approve'
+                              AND h.snapshot IS NOT NULL
+                              ORDER BY m.version DESC, h.revision DESC LIMIT 1""",
                               (row["project"], row["version"])).fetchone()
         base = previous["document"] if previous else None
         lease = uuid.uuid4().hex
@@ -135,9 +140,11 @@ def finish(mid, lease, status, document=None, error=None):
             return False
         rev, at = row["revision"] + 1, now()
         value = document.model_dump_json() if document else None
+        stage = row["stage"] if status in ("blocked", "failed") else None
+        note = f"{stage}: {error}" if stage and error else error or ""
         db.execute("""UPDATE meetings SET status=?,document=?,error=?,revision=?,updated_at=?,
-                   stage=NULL,lease=NULL WHERE id=?""", (status, value, error, rev, at, mid))
-        db.execute("INSERT INTO history VALUES(?,?,?,?,?,?)", (mid, rev, status, at, error or "", value))
+                   stage=?,lease=NULL WHERE id=?""", (status, value, error, rev, at, stage, mid))
+        db.execute("INSERT INTO history VALUES(?,?,?,?,?,?)", (mid, rev, status, at, note, value))
         return True
 
 

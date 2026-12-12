@@ -22,7 +22,11 @@ Run the root launcher for normal use. The service also runs with `python -m uvic
 4. Review the evidence and assumptions. An unsupported configuration recommendation or an estimate with missing requirements fails the run. Missing credentials for the selected provider cause a visible blocked state. A Brain outage fails the run. The saved meeting can be retried after recovery.
 5. Submit a draft for review and approve or reject it. Only an approved proposal can be exported. Edits require the current revision and return the document to draft. Edits to requirements invalidate their product evidence. Draft previews and scope/estimate exports are internal. Nothing is transmitted to clients.
 
-The processing lease prevents duplicate active attempts. A process that dies without recording an error may be retried after 30 minutes without progress. Retrying repeats the model work and may incur additional charges. Version history retains the adopted baseline at the start of each run. Later edits to an earlier version do not rewrite a successor's history.
+The `stage` field records the current step during processing. New failed or blocked attempts retain that step and a sanitized history note. An older failure without a recorded step has an unknown stage. Successful drafts clear the field.
+
+The processing lease prevents duplicate active attempts. A process that dies without recording an error may be retried after 30 minutes without progress. Retrying repeats the model work and may incur additional charges. The API preserves the transcript, including whitespace, through each attempt.
+
+Follow-ups compare against the preceding working version. The validator separately receives the latest approved revision from project history. Editing an approved version closes its proposal export gate while preserving that sign-off for future scope comparisons. A new quote confirming the same work counts as unchanged. Separate quotations in the approved proposal include both requirement IDs and descriptions.
 
 ## Evidence for the assignment
 

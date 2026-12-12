@@ -3,6 +3,7 @@ import asyncio
 import os
 from collections.abc import Awaitable, Callable
 from typing import TypeVar
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -66,12 +67,16 @@ def compare(scope: Scope, previous: Scope | None, transcript: str) -> Changes:
             raise WorkflowError("Removal quote absent from follow-up transcript")
     unchanged, modified, added = [], [], []
     for key, item in after.items():
-        if key in before and item == before[key]:
-            unchanged.append(key)
-            continue
-        if normalized(item.quote) not in current:
+        prior = before.get(key)
+        if item != prior and normalized(item.quote) not in current:
             raise WorkflowError("Requirement quote absent from transcript")
-        (modified if key in before else added).append(key)
+        if prior is None:
+            added.append(key)
+        elif item.model_dump(exclude={"quote"}) == prior.model_dump(exclude={"quote"}):
+            # A client may confirm the same agreed work with a new quote.
+            unchanged.append(key)
+        else:
+            modified.append(key)
     return Changes(unchanged=unchanged, modified=modified, new=added,
                    removed=sorted(removals))
 
@@ -102,23 +107,36 @@ async def lookup(client: httpx.AsyncClient, requirement) -> Capability:
         result = Capability(requirement_id=requirement.id, **body.model_dump())
         if result.status == "answered" and (not result.sources or not result.answer.strip()):
             raise ValueError("Answered without evidence")
+        for source in result.sources:
+            link = urlsplit(source.url)
+            if (not source.title.strip() or link.scheme not in {"http", "https"}
+                    or not link.hostname or link.username is not None):
+                raise ValueError("Invalid evidence citation")
         return result
     except (ValueError, ValidationError) as exc:
         raise WorkflowError("Knowledge Brain returned an invalid evidence record") from exc
 
 
-def validate_plan(scope: Scope, capabilities: list[Capability], estimate: Estimate,
-                  findings: Validation) -> None:
+def validate_estimate(scope: Scope, capabilities: list[Capability], estimate: Estimate) -> None:
     ids = {r.id for r in scope.requirements}
     covered = {rid for t in estimate.tasks for rid in t.requirements}
     if covered != ids:
         raise WorkflowError("Estimate does not cover the exact set of requirements")
-    if not set(findings.quote_extra) <= ids:
-        raise WorkflowError("Extra quotation references unknown requirements")
     verified = {c.requirement_id for c in capabilities if c.status == "answered" and c.sources}
     for task in estimate.tasks:
         if task.approach == "configuration" and not set(task.requirements) <= verified:
             raise WorkflowError("Configuration recommendation lacks cited evidence")
+
+
+def validate_extra(scope: Scope, findings: Validation) -> None:
+    if not set(findings.quote_extra) <= {r.id for r in scope.requirements}:
+        raise WorkflowError("Extra quotation references unknown requirements")
+
+
+def validate_plan(scope: Scope, capabilities: list[Capability], estimate: Estimate,
+                  findings: Validation) -> None:
+    validate_estimate(scope, capabilities, estimate)
+    validate_extra(scope, findings)
 
 
 async def produce(transcript: str, previous: Document | None, agreed: Document | None,
@@ -157,6 +175,7 @@ async def produce(transcript: str, previous: Document | None, agreed: Document |
                            "the retrieved citations actually confirm it. If feasibility is uncertain "
                            "include discovery. Distinguish ranges and assumptions from commitments.",
                            inputs, Estimate)
+    validate_estimate(scope, capabilities, estimate)
     await stage("Validating changes")
     findings = await agent("validate", "Challenge the scope and estimates. Identify gaps, "
                            "unsupported claims and contradictions. Compare to the last HUMAN-APPROVED "
@@ -165,7 +184,7 @@ async def produce(transcript: str, previous: Document | None, agreed: Document |
                            "from agreed work.", {**inputs, "estimate": estimate.model_dump(),
                            "delta": changes.model_dump(), "last_approved_scope":
                            agreed.scope.model_dump() if agreed else None}, Validation)
-    validate_plan(scope, capabilities, estimate, findings)
+    validate_extra(scope, findings)
     await stage("Drafting proposal")
     proposal = await agent("proposal", "Draft a client-ready proposal in plain English. "
                            "Identify optional and separately quoted work. Use conditional timeline "
