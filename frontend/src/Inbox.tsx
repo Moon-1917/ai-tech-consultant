@@ -1,17 +1,21 @@
 import { useState } from "react";
+import { Mail, Plus, ShieldCheck, UserRoundCheck } from "lucide-react";
 import {
   api,
   Badge,
   Fields,
+  Fold,
   label,
+  Loading,
+  Meter,
   Problem,
   Refresh,
   Sources,
   Source,
   useAction,
   useLoad,
+  when,
 } from "./common";
-
 type Email = {
   id: string;
   subject: string;
@@ -25,11 +29,14 @@ type Email = {
   sources: Source[];
   reason: string;
   followUp: string;
-  classification: unknown;
-  evidence: { answer: string } | null;
+  classification: { urgency: string; intent: string; requiredAction: string; ambiguous: boolean } | null;
+  autonomous: boolean;
+  createdAt: string;
+  updatedAt: string;
+  evidence: { answer: string; status: string; sources: Source[]; escalation_id?: number } | null;
   promptVersion: number;
   model: string;
-  history: unknown;
+  history: { action: string; detail: string; at: string }[];
 };
 type Freedom = { category: string; streak: number; eligible: boolean };
 type Regression = {
@@ -66,137 +73,198 @@ export default function Inbox() {
     [filter, setFilter] = useState("");
   const [subject, setSubject] = useState(""),
     [body, setBody] = useState(""),
-    [requestId, newRequestId] = useState(() => crypto.randomUUID());
+    [requestId, newId] = useState(() => crypto.randomUUID());
   const list = useLoad<Email[]>("inbox/emails", version),
     autonomy = useLoad<Freedom[]>("inbox/autonomy", version),
     action = useAction();
+  const [compose, toggle] = useState(false),
+    [tab, view] = useState("Messages");
   const reload = () => refresh((v) => v + 1);
   async function receive() {
+    let response: Email;
     try {
-      await api<Email>("inbox/emails", { id: requestId, subject, body });
-    } catch (err) {
+      response = await api<Email>("inbox/emails", { id: requestId, subject, body });
+    } catch (error) {
       try {
-        await api<Email>("inbox/emails/" + requestId);
+        response = await api<Email>("inbox/emails/" + requestId);
       } catch {
-        throw err;
+        throw error;
       }
     }
-    select(requestId);
+    select(response.id);
     setSubject("");
     setBody("");
     setFilter("");
-    newRequestId(crypto.randomUUID());
+    newId(crypto.randomUUID());
+    toggle(false);
     reload();
+    if (response.status === "blocked") action.notify("Email saved. Drafting is blocked.", "warn");
+    else action.notify("Email added to the simulated inbox.");
   }
-  const visible = list.value?.filter(
-    (row) => !filter || row.category === filter,
-  );
+  const visible = list.value?.filter((row) => !filter || row.category === filter);
+  const current = visible?.find((row) => row.id === id) ?? visible?.[0];
   return (
     <>
-      <section className="panel">
-        <div className="panel-title">
-          <h2>Simulated inbox</h2>
-          <Refresh onClick={reload} />
-        </div>
-        <details>
-          <summary>Add an email</summary>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void action.perform(receive);
-            }}
-          >
-            <label>
-              Subject
-              <input
-                required
-                maxLength={300}
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-              />
-            </label>
-            <label>
-              Email body
-              <textarea
-                required
-                maxLength={16000}
-                value={body}
-                onChange={(e) => setBody(e.target.value)}
-              />
-            </label>
-            <button disabled={action.busy} className="primary">
-              {action.busy ? "Preparing draft…" : "Create draft"}
-            </button>
-          </form>
-        </details>
-        <Problem text={action.error || list.error} />
-        <label>
-          Category
-          <select value={filter} onChange={(e) => setFilter(e.target.value)}>
-            <option value="">All categories</option>
-            {autonomy.value?.map((v) => (
-              <option key={v.category} value={v.category}>
-                {label(v.category)}
-              </option>
-            ))}
-          </select>
-        </label>
-        {visible?.length === 0 && (
-          <p className="empty">
-            {filter
-              ? "No emails match this category."
-              : "Your inbox is empty. Add an email to prepare a draft."}
-          </p>
-        )}
-        {visible?.map((row) => (
-          <button
-            className={"row " + (row.id === id ? "selected" : "")}
-            key={row.id}
-            onClick={() => select(row.id)}
-          >
-            <b>{row.subject}</b>
-            <span>{label(row.status)}</span>
-            {row.risk && <Badge>{row.risk} risk</Badge>}
+      <div className="tabs">
+        {["Messages", "Autonomy", "Feedback"].map((t) => (
+          <button key={t} aria-pressed={t === tab} onClick={() => view(t)}>
+            {t}
           </button>
         ))}
-      </section>
-      {id && <EmailReview key={id + version} id={id} refresh={reload} />}
-      <section className="panel">
-        <h2>Autonomous sending</h2>
-        <p>
-          Low-risk how-to replies qualify after 20 unchanged human approvals.
-          Delivery is simulated.
-        </p>
-        <Problem text={autonomy.error} />
-        {autonomy.value?.map((v) => (
-          <div className="row" key={v.category}>
-            <strong>{label(v.category)}</strong>
-            <span>{v.streak} / 20</span>
-            <Badge>{v.eligible ? "Eligible" : "Human review"}</Badge>
-            {v.streak > 0 && (
-              <button
-                disabled={action.busy}
-                onClick={() => {
-                  if (
-                    confirm(
-                      "Reset the approval streak for " +
-                        label(v.category) +
-                        "?",
-                    )
-                  )
-                    void action.perform(async () => {
-                      await api("inbox/autonomy/" + v.category + "/revoke", {});
-                      reload();
-                    });
+      </div>
+      <Problem text={action.error || list.error || autonomy.error} />
+      {tab === "Messages" && (
+        <>
+          <section className="panel composer">
+            <div className="panel-title">
+              <h2>
+                <Mail />
+                Simulated inbox
+              </h2>
+              <div className="actions">
+                <Refresh onClick={reload} busy={list.loading} />
+                <button
+                  className="primary"
+                  aria-expanded={compose}
+                  disabled={action.busy}
+                  onClick={() => toggle(!compose)}
+                >
+                  {compose ? (
+                    "Close form"
+                  ) : (
+                    <>
+                      <Plus size={16} />
+                      Add an email
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+            {compose && (
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  action.perform(receive);
                 }}
               >
-                Reset streak
-              </button>
+                <label>
+                  Subject
+                  <input
+                    required
+                    disabled={action.busy}
+                    maxLength={300}
+                    value={subject}
+                    onChange={(e) => setSubject(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Email body
+                  <textarea
+                    required
+                    rows={5}
+                    disabled={action.busy}
+                    maxLength={16000}
+                    value={body}
+                    onChange={(e) => setBody(e.target.value)}
+                  />
+                </label>
+                <div className="actions">
+                  <button className="primary" disabled={action.busy || !subject.trim() || !body.trim()}>
+                    {action.busy ? "Preparing draft…" : "Create draft"}
+                  </button>
+                  <small>Uses the selected model. Delivery is simulated.</small>
+                </div>
+              </form>
+            )}
+          </section>
+          <div className="split">
+            <section className="panel records">
+              <label>
+                Category
+                <select value={filter} onChange={(e) => setFilter(e.target.value)}>
+                  <option value="">All categories</option>
+                  {autonomy.value?.map((c) => (
+                    <option key={c.category} value={c.category}>
+                      {label(c.category)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {list.loading && !visible && <Loading />}
+              {visible?.length === 0 && (
+                <p className="empty">{filter ? "No matching emails." : "Your inbox is empty."}</p>
+              )}
+              {visible?.map((row) => (
+                <button
+                  className="record"
+                  aria-pressed={current?.id === row.id}
+                  key={row.id}
+                  onClick={() => select(row.id)}
+                >
+                  <b>{row.subject}</b>
+                  <small>
+                    {row.category ? label(row.category) : "Unclassified"} · {when(row.createdAt)}
+                  </small>
+                  <span className="tags">
+                    <Badge>{label(row.status)}</Badge>
+                    {row.risk && <Badge>{label(row.risk) + " risk"}</Badge>}
+                  </span>
+                </button>
+              ))}
+            </section>
+            {current ? (
+              <EmailReview key={current.id + current.updatedAt} id={current.id} refresh={reload} />
+            ) : (
+              <section className="panel empty">
+                <Mail />
+                Select an email to review its draft and evidence.
+              </section>
             )}
           </div>
-        ))}
-      </section>
-      <Feedback version={version} refresh={reload} />
+        </>
+      )}
+      {tab === "Autonomy" && (
+        <section className="panel">
+          <h2>
+            <ShieldCheck />
+            Autonomous sending
+          </h2>
+          <p>
+            Only low-risk how-to replies can qualify after 20 consecutive unchanged human approvals.
+            Other categories always require review. All delivery is simulated.
+          </p>
+          <div className="streaks">
+            {autonomy.value?.map((v) => (
+              <div key={v.category}>
+                <div className="panel-title">
+                  <b>{label(v.category)}</b>
+                  <Badge>{v.eligible && v.streak >= 20 ? "Eligible" : "Human review"}</Badge>
+                </div>
+                <Meter value={v.streak} name={label(v.category) + " unchanged approvals"} />
+                <div className="panel-title">
+                  <small>{v.streak} / 20 approvals</small>
+                  {v.streak > 0 && (
+                    <button
+                      disabled={action.busy}
+                      onClick={() => {
+                        if (confirm("Reset approvals for " + label(v.category) + "?"))
+                          action.perform(async () => {
+                            await api("inbox/autonomy/" + v.category + "/revoke", {});
+                            action.notify("Approval streak reset.");
+                            reload();
+                          });
+                      }}
+                    >
+                      Reset streak
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      {tab === "Feedback" && <Feedback version={version} refresh={reload} />}
     </>
   );
 }
@@ -204,16 +272,21 @@ function EmailReview({ id, refresh }: { id: string; refresh: () => void }) {
   const item = useLoad<Email>("inbox/emails/" + id),
     a = useAction(),
     [reply, setReply] = useState<string | null>(null);
-  if (!item.value)
-    return item.error ? <Problem text={item.error} /> : <p>Loading email…</p>;
+  if (!item.value) return item.error ? <Problem text={item.error} /> : <Loading>Opening email…</Loading>;
   const x = item.value,
-    text = reply ?? x.draft ?? "";
+    text = reply ?? x.draft ?? "",
+    c = x.classification;
   async function review(act: string) {
     if (!confirm(actionNames[act] + " in this simulated inbox?")) return;
     await api("inbox/emails/" + id + "/review", {
       action: act,
       ...(["edit", "replace"].includes(act) ? { reply: text } : {}),
     });
+    a.notify(
+      ["edit", "replace", "approve"].includes(act)
+        ? "Reply approved. Simulated delivery complete."
+        : "Review decision recorded.",
+    );
     refresh();
   }
   const actions =
@@ -222,22 +295,50 @@ function EmailReview({ id, refresh }: { id: string; refresh: () => void }) {
       : ["blocked", "escalated"].includes(x.status)
         ? ["replace"]
         : [];
+  const decision = x.history
+    .slice()
+    .reverse()
+    .find((h) => ["approve", "edit", "replace"].includes(h.action))?.action;
   return (
-    <section className="panel">
+    <section className="panel review">
       <div className="panel-title">
         <h2>{x.subject}</h2>
         <Badge>{label(x.status)}</Badge>
       </div>
+      <div className="tags">
+        {x.category && <Badge>{label(x.category)}</Badge>}
+        {x.risk && <Badge>{label(x.risk) + " risk"}</Badge>}
+        {c && <Badge>{label(c.urgency)}</Badge>}
+        {c?.ambiguous && <Badge tone="warn">Needs clarification</Badge>}
+      </div>
       <blockquote>{x.body}</blockquote>
-      <p>{x.summary}</p>
-      <p>{x.reason}</p>
-      {x.evidence?.answer && (
-        <details>
-          <summary>Knowledge Brain answer</summary>
-          <p>{x.evidence.answer}</p>
-        </details>
+      {c && (
+        <>
+          <h3>Customer intent</h3>
+          <p>{c.intent}</p>
+          <p className="muted">{c.requiredAction}</p>
+        </>
       )}
-      <Sources items={x.sources || []} />
+      {x.reason && <p className="note">{x.reason}</p>}
+      {x.evidence && (
+        <Fold
+          title={
+            <>
+              Knowledge Brain <Badge>{label(x.evidence.status)}</Badge>
+            </>
+          }
+        >
+          <p>{x.evidence.answer}</p>
+          {x.evidence.escalation_id && <a href="#Knowledge">Expert case #{x.evidence.escalation_id}</a>}
+          <Sources items={x.evidence.sources ?? []} />
+        </Fold>
+      )}
+      {!!x.sources?.length && (
+        <>
+          <h3>Cited sources</h3>
+          <Sources items={x.sources} />
+        </>
+      )}
       {x.followUp && <p>Follow-up · {x.followUp}</p>}
       {x.status === "blocked" && (
         <button
@@ -246,6 +347,7 @@ function EmailReview({ id, refresh }: { id: string; refresh: () => void }) {
             a.perform(async () => {
               try {
                 await api("inbox/emails/" + id + "/retry", {});
+                a.notify("Drafting retried.");
               } finally {
                 refresh();
               }
@@ -255,11 +357,12 @@ function EmailReview({ id, refresh }: { id: string; refresh: () => void }) {
           Retry drafting
         </button>
       )}
-      {actions.length > 0 && (
+      {!!actions.length && (
         <>
           <label>
-            {x.draft ? "Reply" : "Human replacement"}
+            {x.draft ? (text === x.draft ? "AI draft" : "Human-edited reply") : "Human replacement"}
             <textarea
+              disabled={a.busy}
               rows={6}
               maxLength={12000}
               value={text}
@@ -270,11 +373,11 @@ function EmailReview({ id, refresh }: { id: string; refresh: () => void }) {
             {actions.map((act) => (
               <button
                 key={act}
+                className={act === "approve" || (act === "replace" && !x.draft) ? "primary" : ""}
                 disabled={
                   a.busy ||
                   (act === "approve" && text !== x.draft) ||
-                  (["edit", "replace"].includes(act) &&
-                    (!text.trim() || text === x.draft))
+                  (["edit", "replace"].includes(act) && (!text.trim() || text === x.draft))
                 }
                 onClick={() => a.perform(() => review(act))}
               >
@@ -284,37 +387,41 @@ function EmailReview({ id, refresh }: { id: string; refresh: () => void }) {
           </div>
         </>
       )}
+      {a.busy && <Loading>Updating message…</Loading>}
+      <Problem text={a.error} />
       {x.finalReply && (
-        <>
-          <h3>Final reply</h3>
+        <div className="answer">
+          <h3>
+            <UserRoundCheck size={16} />
+            {x.autonomous
+              ? "Autonomous reply"
+              : decision === "edit"
+                ? "Human-edited and approved"
+                : decision === "replace"
+                  ? "Human-written and approved"
+                  : "Human-approved reply"}
+          </h3>
           <blockquote>{x.finalReply}</blockquote>
-        </>
+          <Badge>Simulated delivery</Badge>
+        </div>
       )}
       {x.draft && (
-        <details>
-          <summary>Original draft</summary>
-          <p>{x.draft}</p>
-        </details>
+        <Fold title="Original AI draft">
+          <blockquote>{x.draft}</blockquote>
+        </Fold>
       )}
-      <details>
-        <summary>Classification and review history</summary>
-        <p>
-          {x.model} · prompt v{x.promptVersion}
-        </p>
+      <Fold title="Classification and history">
+        <p>{x.summary}</p>
         <Fields value={x.classification} />
+        <p>
+          Prompt v{x.promptVersion} · {x.model}
+        </p>
         <Fields value={x.history} />
-      </details>
-      <Problem text={a.error} />
+      </Fold>
     </section>
   );
 }
-function Feedback({
-  version,
-  refresh,
-}: {
-  version: number;
-  refresh: () => void;
-}) {
+function Feedback({ version, refresh }: { version: number; refresh: () => void }) {
   const list = useLoad<FeedbackState>("inbox/feedback", version),
     a = useAction(),
     state = list.value;
@@ -328,15 +435,11 @@ function Feedback({
       return;
     if (
       act !== "evaluate" &&
-      !confirm(
-        "Switch to prompt v" + v.id + " and reset category approval streaks?",
-      )
+      !confirm("Switch to prompt v" + v.id + " and reset category approval streaks?")
     )
       return;
-    await api(
-      "inbox/feedback/" + v.id + "/" + act,
-      act === "evaluate" ? { allowPaidCalls: true } : {},
-    );
+    await api("inbox/feedback/" + v.id + "/" + act, act === "evaluate" ? { allowPaidCalls: true } : {});
+    a.notify("Feedback policy updated.");
     refresh();
   }
   const parent = state?.versions.find((v) => v.id === state.active)?.parent;
@@ -352,6 +455,7 @@ function Feedback({
             onClick={() =>
               a.perform(async () => {
                 await api("inbox/feedback/candidates", {});
+                a.notify("Candidate created for review.");
                 refresh();
               })
             }
@@ -359,24 +463,17 @@ function Feedback({
             Build candidate from approved edits
           </button>
           {state.versions.map((v) => (
-            <details key={v.id}>
-              <summary>
-                Version {v.id}
-                {v.id === state.active ? " · active" : ""}
-              </summary>
+            <Fold key={v.id} title={"Version " + v.id + (v.id === state.active ? " · active" : "")}>
               <Fields value={v.tips} />
               {v.regression && <Fields value={v.regression} />}
               <div className="actions">
                 {v.parent === state.active && (
                   <>
-                    <button
-                      disabled={a.busy}
-                      onClick={() => a.perform(() => command(v, "evaluate"))}
-                    >
+                    <button disabled={a.busy} onClick={() => a.perform(() => command(v, "evaluate"))}>
                       Run live comparison
                     </button>
                     <button
-                      disabled={a.busy || !v.regression}
+                      disabled={a.busy || !v.regression || !!v.regression.regressions.length}
                       onClick={() => a.perform(() => command(v, "activate"))}
                     >
                       Activate tested version
@@ -384,20 +481,16 @@ function Feedback({
                   </>
                 )}
                 {v.id === parent && (
-                  <button
-                    disabled={a.busy}
-                    onClick={() => a.perform(() => command(v, "rollback"))}
-                  >
+                  <button disabled={a.busy} onClick={() => a.perform(() => command(v, "rollback"))}>
                     Restore this version
                   </button>
                 )}
               </div>
-            </details>
+            </Fold>
           ))}
-          <details>
-            <summary>Policy history</summary>
+          <Fold title="Policy history">
             <Fields value={state.history} />
-          </details>
+          </Fold>
         </>
       )}
       {a.busy && <p role="status">Processing feedback…</p>}
