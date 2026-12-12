@@ -159,3 +159,4 @@ class MeetingDetail(MeetingSummary):
     transcript: str
     document: Document | None
     history: list[HistoryItem]
+    previous_requirements: list[Requirement]

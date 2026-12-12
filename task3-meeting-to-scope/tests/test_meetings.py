@@ -26,6 +26,9 @@ BRAIN = {"status": "answered", "answer": "A city filter is documented in this te
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     with TestClient(main.app) as c:

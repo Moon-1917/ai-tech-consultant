@@ -12,6 +12,11 @@ class Answer(BaseModel):
     answer: str
 
 
+@pytest.fixture(autouse=True)
+def claude_provider(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+
+
 @pytest.fixture
 def wire(monkeypatch, tmp_path):
     original = anthropic.AsyncAnthropic

@@ -70,6 +70,8 @@ def detail(mid):
         item = {key: row[key] for key in SUMMARY.split(", ")}
         item["transcript"] = row["transcript"]
         item["document"] = json.loads(row["document"]) if row["document"] else None
+        item["previous_requirements"] = (json.loads(row["base_document"])["scope"]["requirements"]
+                                         if row["base_document"] else [])
         item["history"] = [dict(h) for h in db.execute(
             "SELECT revision,action,at,note FROM history WHERE meeting_id=? ORDER BY revision", (mid,))]
         return item

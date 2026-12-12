@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import PlainTextResponse
 
-from consultant_ai import ClaudeError
+from consultant_ai import ModelError
 from models import Document, Intake, MeetingDetail, MeetingSummary, Review
 import store
 from workflow import WorkflowError, produce
@@ -52,7 +52,7 @@ async def process(meeting_id: str):
 
     try:
         document = await produce(transcript, base, agreed, progress)
-    except ClaudeError as exc:
+    except ModelError as exc:
         code = exc.status_code
         # Only persist the shared adapter's sanitized operator message.
         store.finish(meeting_id, lease, "blocked" if code in (401, 403, 503) else "failed",

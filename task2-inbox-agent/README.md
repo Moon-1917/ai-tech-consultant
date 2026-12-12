@@ -8,8 +8,11 @@ Use Node 24 LTS. From this directory run `npm ci`, `npm run build`, then `npm st
 
 | Server environment | Purpose |
 |---|---|
+| `LLM_PROVIDER` | Select `gemini` (default) or `anthropic`. |
+| `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Server-side Gemini API credential. |
+| `GEMINI_MODEL` | Gemini model for classification and drafting, default `gemini-2.5-flash`. |
 | `ANTHROPIC_API_KEY` | Claude API credential. Keep it in the server environment. |
-| `ANTHROPIC_MODEL` | Model used for both classification and drafting. `INBOX_MODEL` overrides this service only. Default is `claude-haiku-4-5-20251001`. |
+| `ANTHROPIC_MODEL` | Optional Claude route. `INBOX_MODEL` overrides either selected provider's model for the inbox. Default is `claude-haiku-4-5-20251001`. |
 | `INBOX_INPUT_USD_PER_MTOK`, `INBOX_OUTPUT_USD_PER_MTOK` | Optional current prices per million tokens for the configured model. Missing prices produce a null cost estimate. |
 | `KNOWLEDGE_URL` | Knowledge Brain HTTP service, default `http://127.0.0.1:8001`. |
 | `DATA_DIR` | SQLite directory, default `data/` relative to the working directory. |
@@ -39,7 +42,9 @@ A category enters autonomous simulated delivery after twenty human approvals of 
 
 Approved corrections can teach three writing preferences: brevity, clarification questions and numbered procedures. Candidate versions carry only those aggregate style instructions. Customer replies stay in the review store. New facts belong in the Knowledge Brain expert workflow. Regression checks measure intent, risk, supporting references, sensitive-case review and a small set of commitment phrases. A human still needs to assess factual support and tone. Activation requires all held-out cases to pass, no regressions, and the active parent and model to match. A correctly routed escalation counts as safe handling. The candidate must also produce at least four paired drafts and a net gain on the approved writing preferences (length, question or numbered-step markers).
 
-The corpus in `evaluation/emails.json` contains 51 synthetic customer emails. Its 20 held-out entries are also exported in `evaluation/cases.json`. Live performance and model comparisons require Anthropic credentials, authorized spend and relevant Task 1 content. SQLite persistence, human replacement, audit history and fixture-based regression tests run without credentials.
+The corpus in `evaluation/emails.json` contains 51 synthetic customer emails. Its 20 held-out entries are also exported in `evaluation/cases.json`. Live performance and model comparisons require credentials for the selected provider, authorized spend and relevant Task 1 content. SQLite persistence, human replacement, audit history and fixture-based regression tests run without credentials.
 
-Provider reference: [Anthropic TypeScript Messages API](https://platform.claude.com/docs/en/api/typescript/messages).
+Feed the live scorer a JSON object with `test` and `actual` on standard input to `node dist/score.js`. It checks the expected intent and risk, draft references and task-specific behavior. Treat its text checks as screening and review factual support manually.
+
+Provider references: [Google structured outputs](https://ai.google.dev/gemini-api/docs/structured-output), [Anthropic TypeScript Messages API](https://platform.claude.com/docs/en/api/typescript/messages).
 

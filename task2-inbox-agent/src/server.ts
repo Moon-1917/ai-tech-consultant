@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { Claude, knowledgeClient } from "./clients.js";
+import { knowledgeClient } from "./clients.js";
+import { configuredModel } from "./gemini.js";
 import { Store } from "./store.js";
 import { Inbox } from "./service.js";
 import { makeApp } from "./api.js";
@@ -12,7 +13,7 @@ db.recoverInterrupted();
 const app = makeApp(
   new Inbox(
     db,
-    new Claude(),
+    configuredModel(),
     knowledgeClient(process.env.KNOWLEDGE_URL || "http://127.0.0.1:8001"),
   ),
 );

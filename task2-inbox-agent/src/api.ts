@@ -14,7 +14,14 @@ export function makeApp(inbox: Inbox) {
       service: "inbox",
       delivery: "simulated",
       model: inbox.model.model,
-      claudeConfigured: Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
+      provider: process.env.LLM_PROVIDER || "gemini",
+      credentialsConfigured:
+        process.env.LLM_PROVIDER === "anthropic"
+          ? Boolean(process.env.ANTHROPIC_API_KEY?.trim())
+          : Boolean(
+              process.env.GEMINI_API_KEY?.trim() ||
+              process.env.GOOGLE_API_KEY?.trim(),
+            ),
     }),
   );
   app.get("/emails", (req, res) => {
@@ -72,12 +79,10 @@ export function makeApp(inbox: Inbox) {
       return;
     }
     if (e instanceof z.ZodError) {
-      res
-        .status(422)
-        .json({
-          error: "Input failed validation.",
-          fields: e.issues.map((i) => i.path.join(".")),
-        });
+      res.status(422).json({
+        error: "Input failed validation.",
+        fields: e.issues.map((i) => i.path.join(".")),
+      });
       return;
     }
     if (e?.type === "entity.parse.failed" || e?.type === "entity.too.large") {
