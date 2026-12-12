@@ -25,9 +25,9 @@ Use JSON request bodies. All validated writes produce JSON. Validation errors re
 | Operation | Request and result |
 |---|---|
 | `GET /health` | Service health, configured model and credential-presence flag. |
-| `POST /emails` | Send `{subject,body,id?}`. A caller-supplied ID prevents repeat generation. A blocked attempt returns 503 with its saved ID and reason. |
+| `POST /emails` | Send `{subject,body,id?}`. A caller-supplied ID prevents repeat generation. A blocked attempt returns HTTP 503 with its saved ID, reason and failureStatus (429 for quota, 502 for invalid output, 503 for unavailable access or dependency). |
 | `GET /emails`, `GET /emails/:id` | List or read stored messages. Optional list query `category`. |
-| `POST /emails/:id/retry` | Retry a blocked message. `usage` accumulates successful model calls across attempts. |
+| `POST /emails/:id/retry` | Retry a blocked message. `usage` accumulates provider attempts, including rejected responses. Unknown usage or prices remain null. |
 | `POST /emails/:id/review` | Send `{action:"approve"}`, `{action:"reject"}`, `{action:"escalate"}`, or `{action:"edit" or "replace",reply:"..."}`. Replacement also lets a human handle a blocked or escalated message. |
 | `GET /autonomy`, `POST /autonomy/:category/revoke` | Inspect per-category streaks or revoke a category's eligibility. |
 | `GET /feedback`, `POST /feedback/candidates` | Inspect active version, candidates and change history. Derive a candidate from approved edits. |
@@ -44,7 +44,7 @@ Approved corrections can teach three writing preferences: brevity, clarification
 
 The corpus in `evaluation/emails.json` contains 51 synthetic customer emails. Its 20 held-out entries are also exported in `evaluation/cases.json`. Live performance and model comparisons require credentials for the selected provider, authorized spend and relevant Task 1 content. SQLite persistence, human replacement, audit history and fixture-based regression tests run without credentials.
 
-Feed the live scorer a JSON object with `test` and `actual` on standard input to `node dist/score.js`. It checks the expected intent and risk, draft references and task-specific behavior. Treat its text checks as screening and review factual support manually.
+Feed the live scorer a JSON object with `test` and `actual` on standard input to `node dist/score.js`. It checks the expected intent and risk, draft references and task-specific behavior. A safe escalation returns passed=null and draftEvaluated=false. Review factual support manually before interpreting text checks as evidence of quality.
 
 Provider references: [Google structured outputs](https://ai.google.dev/gemini-api/docs/structured-output), [Anthropic TypeScript Messages API](https://platform.claude.com/docs/en/api/typescript/messages).
 

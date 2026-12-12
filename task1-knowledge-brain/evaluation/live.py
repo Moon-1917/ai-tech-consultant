@@ -6,8 +6,15 @@ async def run(case, client):
     expected = case["expected"]
     target = expected["article_id"]
     if target:
-        inventory = (await client.get("/articles", params={"limit":2000})).raise_for_status().json()
-        matches = [r for r in inventory if "/articles/" + target in r["url"] and r["state"] == "ready"]
+        offset = 0
+        while True:
+            page = await client.get("/articles", params={"limit": 2000, "offset": offset})
+            inventory = page.raise_for_status().json()
+            matches = [r for r in inventory if re.search(r"/articles/" + target + r"(?:-|$)", r["url"])
+                       and r["state"] == "ready"]
+            if matches or len(inventory) < 2000:
+                break
+            offset += len(inventory)
         if not matches:
             return None, None, "Required source missing or changed; run ingestion before scoring."
         if expected.get("requires_vision"):
@@ -15,8 +22,8 @@ async def run(case, client):
             if not any(i["state"] == "ready" and "enable profile statistics" in i["context"].lower() for i in images):
                 return None, None, "Screenshot description pending. Enable vision ingestion and process this source."
     response = await client.post("/query",json=case["input"])
-    if response.status_code == 503:
-        return None, {"http":503, "detail":response.json()}, "Provider unavailable or credentials missing."
+    if response.status_code in (429, 503):
+        return None, {"http":response.status_code, "detail":response.json()}, "Provider unavailable or quota exhausted."
     if response.status_code != 200:
         return False, {"http":response.status_code}, "Service failed to complete query."
     result = response.json()

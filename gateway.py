@@ -1,6 +1,7 @@
 """Same-origin browser gateway. Designed for one trusted local operator."""
 import json
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -12,9 +13,23 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from consultant_ai import configured, provider, selected_model
 
 ROOT = Path(__file__).resolve().parent
-app = FastAPI(title="Consultant desk")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Reuse loopback connections across requests and bypass system HTTP proxies.
+    async with httpx.AsyncClient(timeout=httpx.Timeout(1800, connect=5), trust_env=False) as client:
+        app.state.client = client
+        yield
+
+
+app = FastAPI(title="Consultant desk", lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost","127.0.0.1","testserver"])
-SERVICE = {"knowledge":"http://127.0.0.1:8001","inbox":"http://127.0.0.1:8002","meetings":"http://127.0.0.1:8003"}
+SERVICE = {
+    "knowledge": os.getenv("KNOWLEDGE_URL", "http://127.0.0.1:8001"),
+    "inbox": os.getenv("INBOX_URL", "http://127.0.0.1:8002"),
+    "meetings": os.getenv("MEETINGS_URL", "http://127.0.0.1:8003"),
+}
 
 
 @app.middleware("http")
@@ -54,13 +69,14 @@ def evaluations():
 async def proxy(service: str, path: str, request: Request):
     if service not in SERVICE or ".." in path.split("/") or path.startswith("/"):
         raise HTTPException(404)
-    async with httpx.AsyncClient(timeout=httpx.Timeout(1800, connect=5)) as client:
-        try:
-            result = await client.request(request.method,SERVICE[service]+"/"+path,
-                params=request.query_params,content=await request.body(),
-                headers={"content-type":"application/json"})
-        except httpx.HTTPError:
-            raise HTTPException(503,"Service unavailable. Check the launcher output.")
+    try:
+        result = await app.state.client.request(
+            request.method, SERVICE[service] + "/" + path,
+            params=request.query_params, content=await request.body(),
+            headers={"content-type": "application/json"},
+        )
+    except httpx.HTTPError:
+        raise HTTPException(503, "Service unavailable. Check the launcher output.") from None
     headers = {"content-type": result.headers.get("content-type","application/json")}
     if "content-disposition" in result.headers:
         headers["content-disposition"] = result.headers["content-disposition"]

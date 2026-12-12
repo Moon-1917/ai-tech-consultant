@@ -187,12 +187,13 @@ def test_transcript_bounds(client, invalid):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("response", [
-    httpx.Response(503), httpx.Response(200, json={"status": "answered", "answer": "Maybe", "sources": []}),
+    httpx.Response(429), httpx.Response(503), httpx.Response(200, json={"status": "answered", "answer": "Maybe", "sources": []}),
     httpx.Response(200, text="Malformed")])
 async def test_brain_failure_aborts_estimate(response):
     async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(lambda _: response)) as c:
-        with pytest.raises(workflow.WorkflowError):
+        with pytest.raises(workflow.WorkflowError) as error:
             await workflow.lookup(c, Scope.model_validate(SCOPE).requirements[0])
+        assert error.value.status_code == (response.status_code if response.is_error else 502)
 
 
 def test_dependency_cycle_and_range_rejected():

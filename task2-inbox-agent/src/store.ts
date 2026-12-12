@@ -33,6 +33,7 @@ export class Store {
     this.transaction(() => {
       for (const e of this.list().filter((e) => e.status === "processing")) {
         e.status = "blocked";
+        e.failureStatus = 503;
         e.qualified = false;
         e.reason = "Processing was interrupted. Retry the email.";
         this.audit(e, "interrupted", e.reason);

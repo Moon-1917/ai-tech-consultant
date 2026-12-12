@@ -10,7 +10,7 @@ Install Python 3.11+ with pip and Node.js 24 with npm. From the folder containin
 python start.py
 ```
 
-Open [the dashboard](http://127.0.0.1:5173) once startup completes. Keep the console open and press Ctrl+C to stop. First launch needs internet access to set up `.venv`, install the locked Node packages and build the apps. The default ports are 5173 and 8001–8003. Local records live under the ignored `data/` directory.
+Open [the dashboard](http://127.0.0.1:5173) once startup completes. Keep the console open and press Ctrl+C to stop. First launch needs internet access to set up `.venv`, install the locked Node packages and build the apps. The default ports are 5173 and 8001–8003. To run a second checkout, set `CONSULTANT_PORT_OFFSET` to a positive integer to shift all four ports. Local records live under the ignored `data/` directory.
 
 ## Configure the provider
 

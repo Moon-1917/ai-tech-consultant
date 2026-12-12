@@ -92,3 +92,22 @@ it("rejects malformed Gemini output and treats safety stops as blocked", async (
     await expect(c.classify("s", "b")).rejects.toThrow(/invalid|blocked/);
   }
 });
+it("retains supplied token counts on invalid structured output", async () => {
+  const c = new Gemini({ GEMINI_API_KEY: "fixture" }, async () =>
+    Response.json({
+      candidates: [
+        { finishReason: "STOP", content: { parts: [{ text: "{}" }] } },
+      ],
+      usageMetadata: { promptTokenCount: 11, candidatesTokenCount: 3 },
+    }),
+  );
+  await expect(c.classify("s", "b")).rejects.toMatchObject({
+    status: 502,
+    usage: {
+      stage: "classify_email",
+      inputTokens: 11,
+      outputTokens: 3,
+      estimatedCostUsd: null,
+    },
+  });
+});

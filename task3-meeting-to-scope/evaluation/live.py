@@ -1,6 +1,30 @@
 """Isolated, synthetic live evals. Each run needs an explicitly authorized live server."""
-import json
+import re
 from uuid import uuid4
+
+
+def content_values(value):
+    """Field names, identifiers, URLs and transcript quotations are not authored answers."""
+    if isinstance(value, list):
+        for item in value:
+            yield from content_values(item)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if key not in {"id", "requirement_id", "quote", "url"}:
+                yield from content_values(item)
+    elif isinstance(value, (str, int, float)) and not isinstance(value, bool):
+        yield " ".join(str(value).casefold().split())
+
+
+def matches_anchor(term, values):
+    # Short terms must match complete words. Longer stems such as "reconcil"
+    # match reconciled/reconciliation at a word boundary.
+    pattern = r"(?<!\w)" + re.escape(term.casefold())
+    if term.isdecimal():
+        pattern += r"(?!\w)"
+    elif len(term) <= 3:
+        pattern += r"s?(?!\w)"
+    return any(re.search(pattern, value) for value in values)
 
 
 async def run(case, client):
@@ -38,16 +62,8 @@ async def run(case, client):
         part = d["scope"][field]
     else:
         part = d[field]
-    # Quoting the transcript alone does not establish that a requirement was interpreted.
-    def omit_quotes(value):
-        if isinstance(value, list):
-            return [omit_quotes(item) for item in value]
-        if isinstance(value, dict):
-            return {k: omit_quotes(v) for k, v in value.items() if k != "quote"}
-        return value
-
-    text = json.dumps(omit_quotes(part), ensure_ascii=False).lower()
-    misses = [group for group in case["expected"]["terms"] if not any(term in text for term in group)]
+    values = list(content_values(part))
+    misses = [group for group in case["expected"]["terms"] if not any(matches_anchor(term, values) for term in group)]
     guarded = current["status"] == "draft" and approval_guard.status_code == 409
     actual = {"meeting_id": current["id"], "document": d, "proposal_guard": guarded, "missing_terms": misses}
     # Automated anchors screen for specific omissions. A person still judges quality against the rubric.

@@ -1,8 +1,8 @@
 import { GoogleGenAI, ApiError } from "@google/genai";
 import { z } from "zod";
-import { StructuredModel, Claude, costEstimate } from "./clients.js";
+import { StructuredModel, Claude, callUsage } from "./clients.js";
 import { Problem } from "./contracts.js";
-import type { Model, ModelReply } from "./contracts.js";
+import type { Model, ModelReply, Usage } from "./contracts.js";
 
 export class Gemini extends StructuredModel {
   readonly model: string;
@@ -39,6 +39,7 @@ export class Gemini extends StructuredModel {
         "Gemini is blocked. Configure GEMINI_API_KEY or GOOGLE_API_KEY on the inbox server.",
       );
     const start = Date.now();
+    let usage: Usage | undefined;
     // The provider accepts a JSON Schema subset. Local validation retains all original bounds.
     const schema = JSON.parse(
       JSON.stringify(z.toJSONSchema(shape), (key, value) =>
@@ -58,6 +59,20 @@ export class Gemini extends StructuredModel {
           maxOutputTokens: 4096,
         },
       });
+      const u = result.usageMetadata;
+      const output =
+        u?.candidatesTokenCount == null
+          ? null
+          : u.candidatesTokenCount + (u.thoughtsTokenCount ?? 0);
+      usage = callUsage(
+        stage,
+        result.modelVersion || this.model,
+        start,
+        this.env,
+        u?.promptTokenCount ?? null,
+        output,
+        Boolean(u?.cachedContentTokenCount || u?.toolUsePromptTokenCount),
+      );
       if (result.candidates?.[0]?.finishReason !== "STOP" || !result.text)
         throw new Problem(
           502,
@@ -69,40 +84,33 @@ export class Gemini extends StructuredModel {
       } catch {
         throw new Problem(502, "Gemini returned an invalid structured result.");
       }
-      const u = result.usageMetadata;
       if (u?.promptTokenCount == null || u.candidatesTokenCount == null)
         throw new Problem(502, "Gemini response lacks token usage.");
-      const output = u.candidatesTokenCount + (u.thoughtsTokenCount ?? 0);
-      return {
-        value: parsed,
-        usage: {
-          stage,
-          model: result.modelVersion || this.model,
-          inputTokens: u.promptTokenCount,
-          outputTokens: output,
-          latencyMs: Date.now() - start,
-          estimatedCostUsd: u.cachedContentTokenCount
-            ? null
-            : costEstimate(u.promptTokenCount, output, this.env),
-        },
-      };
+      return { value: parsed, usage };
     } catch (error) {
-      if (error instanceof Problem) throw error;
+      usage ??= callUsage(stage, this.model, start, this.env);
+      if (error instanceof Problem) {
+        error.usage = usage;
+        throw error;
+      }
       if (error instanceof ApiError) {
         if ([401, 403].includes(error.status))
           throw new Problem(
             503,
             "Gemini access denied. Verify the API credential and model permissions.",
+            usage,
           );
         if (error.status === 429)
           throw new Problem(
-            503,
+            429,
             "Gemini quota or rate limit reached. Retry after quota is available.",
+            usage,
           );
       }
       throw new Problem(
-        502,
+        503,
         "Gemini request failed. Check model configuration, network and provider availability.",
+        usage,
       );
     }
   }

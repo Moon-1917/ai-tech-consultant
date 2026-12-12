@@ -151,6 +151,7 @@ describe("isolated inbox workflows", () => {
       model.draft.mockResolvedValue({ value, usage });
       const row = await inbox.receive(email);
       expect(row.status).toBe("blocked");
+      expect(row.failureStatus).toBe(502);
       expect(row.draft).toBeNull();
     }
   });
@@ -178,11 +179,27 @@ describe("isolated inbox workflows", () => {
     lookup.mockRejectedValueOnce(new Problem(503, "Task 1 unavailable"));
     const row = await inbox.receive(email);
     expect(row.status).toBe("blocked");
+    expect(row.failureStatus).toBe(503);
     expect(model.draft).not.toHaveBeenCalled();
     const retried = await inbox.retry(row.id);
     expect(retried.status).toBe("review");
+    expect(retried.failureStatus).toBeUndefined();
     expect(retried.id).toBe(row.id);
     expect(retried.usage).toHaveLength(3);
+  });
+  it("persists a failed model attempt including explicitly unknown token counts", async () => {
+    const { inbox, store, model } = setup();
+    const unknown = { ...usage, inputTokens: null, outputTokens: null };
+    model.draft.mockRejectedValueOnce(
+      new Problem(429, "Provider quota exhausted.", unknown),
+    );
+    const row = await inbox.receive(email);
+    expect(store.require(row.id).failureStatus).toBe(429);
+    expect(row.usage).toEqual([usage, unknown]);
+    expect(
+      inbox.review(row.id, { action: "replace", reply: "We will follow up." })
+        .failureStatus,
+    ).toBeUndefined();
   });
   it("rejects duplicate actions and conflicting idempotency keys", async () => {
     const { inbox, model } = setup();

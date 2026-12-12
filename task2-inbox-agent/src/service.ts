@@ -104,6 +104,7 @@ export class Inbox {
       promptVersion: version.id,
       model: this.model.model,
     });
+    delete e.failureStatus;
     this.store.audit(e, "retry", "Reviewer requested another attempt.");
     this.store.save(e);
     return this.process(e, version);
@@ -180,6 +181,8 @@ export class Inbox {
           ? err
           : new Problem(502, "Could not complete inbox processing.");
       e.status = "blocked";
+      e.failureStatus = problem.status;
+      if (problem.usage) e.usage.push(problem.usage);
       e.reason = problem.message;
       e.qualified = false;
       this.store.transaction(() => {
@@ -225,6 +228,7 @@ export class Inbox {
         e.qualified &&
         e.promptVersion === this.store.active().id &&
         e.model === this.model.model;
+      delete e.failureStatus;
       if (e.category)
         this.store.setStreak(
           e.category,

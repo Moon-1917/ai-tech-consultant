@@ -90,11 +90,12 @@ export interface Usage {
   stage: string;
   model: string;
   latencyMs: number;
-  inputTokens: number;
-  outputTokens: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
   estimatedCostUsd: number | null;
 }
 export interface Email {
+  failureStatus?: number;
   id: string;
   subject: string;
   body: string;
@@ -154,6 +155,7 @@ export class Problem extends Error {
   constructor(
     public status: number,
     message: string,
+    public usage?: Usage,
   ) {
     super(message);
   }

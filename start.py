@@ -8,6 +8,8 @@ import socket
 import subprocess
 import sys
 import time
+from urllib.error import URLError
+from urllib.request import ProxyHandler, build_opener
 import venv
 
 ROOT = Path(__file__).resolve().parent
@@ -58,19 +60,49 @@ def python_service(module,port):
     return [str(PYTHON),"-m","uvicorn",module,"--host","127.0.0.1","--port",str(port)]
 
 
+def wait_for_services(processes, ports):
+    """Announce the dashboard only once its backing services answer health checks."""
+    local = build_opener(ProxyHandler({}))
+    pending = set(ports)
+    deadline = time.monotonic() + 90
+    while pending:
+        if any(proc.poll() is not None for proc in processes):
+            raise SystemExit("A service exited during startup. Check its output above.")
+        if time.monotonic() > deadline:
+            raise SystemExit(f"Services failed to start on ports {sorted(pending)}.")
+        for port in list(pending):
+            try:
+                with local.open(f"http://127.0.0.1:{port}/health", timeout=1) as response:
+                    if response.status == 200:
+                        pending.remove(port)
+            except (URLError, TimeoutError, ConnectionError):
+                pass
+        if pending:
+            time.sleep(0.2)
+
+
 def serve():
     from dotenv import load_dotenv
     load_dotenv(ROOT/".env")
     env = os.environ.copy()
     env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH","")
     env["DATA_DIR"] = str(Path(env.get("DATA_DIR",ROOT/"data")).resolve())
-    env["KNOWLEDGE_URL"] = "http://127.0.0.1:8001"
+    # An offset lets an isolated verification checkout run beside a working desk.
+    offset = int(env.get("CONSULTANT_PORT_OFFSET", "0"))
+    ports = [base + offset for base in (8001, 8002, 8003, 5173)]
+    if min(ports) < 1 or max(ports) > 65535:
+        raise SystemExit("CONSULTANT_PORT_OFFSET places a service outside the valid port range.")
+    knowledge, inbox, meetings, desk = ports
+    env["KNOWLEDGE_URL"] = f"http://127.0.0.1:{knowledge}"
+    env.setdefault("KNOWLEDGE_PUBLIC_URL", env["KNOWLEDGE_URL"])
+    env["INBOX_URL"] = f"http://127.0.0.1:{inbox}"
+    env["MEETINGS_URL"] = f"http://127.0.0.1:{meetings}"
     processes = []
-    commands = [(ROOT/"task1-knowledge-brain",python_service("main:app",8001)),
+    commands = [(ROOT/"task1-knowledge-brain",python_service("main:app",knowledge)),
                 (INBOX,["node","dist/server.js"]),
-                (ROOT/"task3-meeting-to-scope",python_service("main:app",8003)),
-                (ROOT,python_service("gateway:app",5173))]
-    for port in (8001,8002,8003,5173):
+                (ROOT/"task3-meeting-to-scope",python_service("main:app",meetings)),
+                (ROOT,python_service("gateway:app",desk))]
+    for port in ports:
         with socket.socket() as probe:
             try:
                 probe.bind(("127.0.0.1",port))
@@ -78,8 +110,9 @@ def serve():
                 raise SystemExit(f"Port {port} is already in use.")
     try:
         for cwd, cmd in commands:
-            processes.append(subprocess.Popen(cmd,cwd=cwd,env={**env,"PORT":"8002"}))
-        print("Consultant desk: http://127.0.0.1:5173",flush=True)
+            processes.append(subprocess.Popen(cmd,cwd=cwd,env={**env,"PORT":str(inbox),"HOST":"127.0.0.1"}))
+        wait_for_services(processes, ports)
+        print(f"Consultant desk: http://127.0.0.1:{desk}",flush=True)
         while True:
             for proc in processes:
                 if proc.poll() is not None:
@@ -90,7 +123,12 @@ def serve():
     finally:
         for proc in processes:
             if proc.poll() is None:
-                proc.terminate()
+                if os.name == "nt":
+                    # Also stop the Python child that the venv launcher spawns on Windows.
+                    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    proc.terminate()
         for proc in processes:
             try:
                 proc.wait(10)

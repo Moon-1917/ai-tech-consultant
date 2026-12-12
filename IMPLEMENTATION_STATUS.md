@@ -25,7 +25,7 @@ The official assignment specifies Claude. Gemini is the requested development pr
 
 ## Verification boundary
 
-The initial integrated checkpoint passed 74 deterministic tests. The full comparison requires funded access to Claude and explicit permission for provider usage. Gemini credentials were recognized during development. The model catalog was checked without generating content. The operator chose a benchmark plan without billable generation. See [evaluation evidence](EVALS.md) for measurements and failure cases.
+The final integration run passed 83 deterministic tests. The full comparison requires funded access to Claude and explicit permission for provider usage. Gemini credentials were recognized during development. The model catalog was checked without generating content. The operator chose a benchmark plan without billable generation. See [evaluation evidence](EVALS.md) for measurements and failure cases.
 
 The official rubric allocates 15 points for problem thinking, 20 for design, 15 for code, 15 for prompting and feedback, 20 for evaluation, and 15 for writing and demo. The required threshold is 80/100 overall and at least 60% per part. Final scoring belongs to the evaluator.
 

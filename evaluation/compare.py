@@ -2,15 +2,15 @@
 import argparse
 import asyncio
 from collections import Counter
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import sqlite3
+from statistics import median
 import subprocess
 import sys
 import tempfile
@@ -45,6 +45,27 @@ def plans(provider, models, tasks, limit):
     return rows
 
 
+def summarize(rows):
+    """Keep coverage and unmeasured prices visible alongside automatic checks."""
+    groups = []
+    for model, task in sorted({(row["model"], row["task"]) for row in rows}):
+        group = [row for row in rows if row["model"] == model and row["task"] == task]
+        scored = [row for row in group if row["status"] in ("PASS", "FAIL")]
+        latencies = [r["latency_s"] for r in scored if r["latency_s"] is not None]
+        costs = [r["estimated_usd"] for r in scored if r["estimated_usd"] is not None]
+        groups.append({
+            "model": model,
+            "task": task,
+            "counts": dict(Counter(r["status"] for r in group)),
+            "scored": len(scored),
+            "pass_fraction": sum(r["status"] == "PASS" for r in scored) / len(scored) if scored else None,
+            "median_latency_s": median(latencies) if latencies else None,
+            "priced_cases": len(costs),
+            "mean_estimated_usd": sum(costs) / len(costs) if costs and len(costs) == len(scored) else None,
+        })
+    return groups
+
+
 def free_ports(n):
     with ExitStack() as stack:
         ports=[]
@@ -60,7 +81,7 @@ def servers(directory, provider, model, source, rates):
     ports=free_ports(3)
     urls={task:f"http://127.0.0.1:{port}" for task,port in zip(TASKS,ports)}
     if source.is_file():
-        with sqlite3.connect(source) as src, sqlite3.connect(directory/"knowledge.sqlite3") as dst:
+        with closing(sqlite3.connect(source)) as src, closing(sqlite3.connect(directory/"knowledge.sqlite3")) as dst:
             src.backup(dst)
     env = {**os.environ,"LLM_PROVIDER":provider,"DATA_DIR":str(directory),"KNOWLEDGE_DAILY_SYNC":"0",
            "KNOWLEDGE_VISION":"0","PYTHONPATH":str(ROOT),"KNOWLEDGE_URL":urls["task1"],
@@ -82,7 +103,12 @@ def servers(directory, provider, model, source, rates):
             proc=subprocess.Popen(cmd,cwd=folder,env=env,stdout=subprocess.DEVNULL)
             def stop(p=proc):
                 if p.poll() is None:
-                    p.terminate()
+                    if os.name == "nt":
+                        # A Windows venv shim can have a second Python process holding SQLite.
+                        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    else:
+                        p.terminate()
                     try:
                         p.wait(10)
                     except subprocess.TimeoutExpired:
@@ -113,7 +139,7 @@ def read_usage(directory, cursor):
     path=directory/"usage.sqlite3"
     if not path.is_file():
         return cursor,[]
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db:
         db.row_factory=sqlite3.Row
         records=[dict(r) for r in db.execute("SELECT * FROM calls WHERE seq>? ORDER BY seq",(cursor,))]
     return (records[-1]["seq"] if records else cursor), records
@@ -122,14 +148,17 @@ def read_usage(directory, cursor):
 async def inbox(case,client):
     result = await client.post("/emails",json={"subject":case["subject"],"body":case["body"]})
     value=result.json()
-    if result.status_code==503:
-        return None,value,value.get("reason","Model or knowledge service unavailable.")
+    if result.status_code == 503:
+        outcome = None if value.get("failureStatus", 503) in (429, 503) else False
+        return outcome, value, value.get("reason", "Model or knowledge service unavailable.")
     if result.is_error:
         return False,value,f"Inbox HTTP {result.status_code}."
     scored=subprocess.run(["node",str(TASKS["task2"]/"dist/score.js")],
                           input=json.dumps({"test":case,"actual":value}),text=True,
                           capture_output=True,check=True)
     verdict=json.loads(scored.stdout)
+    if verdict["passed"] is None and value.get("status") == "escalated":
+        return None, value, "Routed to an expert. The grounded draft could not be evaluated."
     return verdict["passed"],value,json.dumps(verdict.get("checks",{}))
 
 
@@ -137,14 +166,20 @@ async def execute(rows, urls, directory, save):
     cursor=0
     adapters={"task1":adapter("task1"),"task2":inbox,"task3":adapter("task3")}
     for row in rows:
-        started=time.monotonic()
         task=row["task"]
+        duration = 0.0
+        async def capture(response):
+            nonlocal duration
+            if response.request.method == "POST":
+                await response.aread()
+                duration += response.elapsed.total_seconds()
         try:
-            async with httpx.AsyncClient(base_url=urls[task],timeout=1800,trust_env=False) as client:
+            async with httpx.AsyncClient(base_url=urls[task],timeout=1800,trust_env=False,
+                                         event_hooks={"response": [capture]}) as client:
                 outcome,actual,reason=await adapters[task](row["case"],client)
             row.update(actual=actual,reason=reason,status="BLOCKED" if outcome is None else "PASS" if outcome else "FAIL")
         except httpx.HTTPStatusError as exc:
-            row.update(status="BLOCKED" if exc.response.status_code==503 else "ERROR",
+            row.update(status="BLOCKED" if exc.response.status_code in (429,503) else "ERROR",
                        reason=f"{task} returned HTTP {exc.response.status_code}",actual=exc.response.text[:1000])
         except (httpx.HTTPError,ValueError,KeyError,subprocess.SubprocessError) as exc:
             row.update(status="ERROR",reason=type(exc).__name__)
@@ -153,10 +188,12 @@ async def execute(rows, urls, directory, save):
                    "outputTokens":v["output_tokens"],"estimatedCostUsd":v["estimated_usd"]} for v in calls]
         if task=="task2" and isinstance(row["actual"],dict):
             measured.extend(row["actual"].get("usage",[]))
-        row["usage"]=measured
+        row["usage"] = measured or None
         costs=[v.get("estimatedCostUsd") for v in measured]
-        row["estimated_usd"]=sum(costs) if costs and None not in costs else None
-        row["latency_s"]=round(time.monotonic()-started,3)
+        incomplete = (row["status"] in ("BLOCKED", "ERROR") or
+                      (task == "task2" and (row.get("actual") or {}).get("status") == "blocked"))
+        row["estimated_usd"] = sum(costs) if costs and None not in costs and not incomplete else None
+        row["latency_s"] = round(duration, 3) if duration else None
         save()
 
 
@@ -195,7 +232,8 @@ def main():
         counts=dict(Counter(r["status"] for r in rows))
         status=("BLOCKED" if counts.get("BLOCKED")==len(rows) else "NOT RUN" if counts.get("NOT RUN")==len(rows)
                 else "PARTIAL" if any(k in counts for k in ("BLOCKED","NOT RUN","ERROR")) else "FINISHED")
-        summary={"id":run_id,"provider":args.provider,"models":models,"status":status,"counts":counts,"reason":reason}
+        summary={"id":run_id,"provider":args.provider,"models":models,"status":status,
+                 "counts":counts,"groups":summarize(rows),"reason":reason}
         for path,content in ((folder/"cases.json",rows),(folder/"summary.json",summary),(root/"latest.json",summary)):
             tmp=path.with_suffix(".tmp")
             tmp.write_text(json.dumps(content,indent=2,ensure_ascii=False),encoding="utf-8")

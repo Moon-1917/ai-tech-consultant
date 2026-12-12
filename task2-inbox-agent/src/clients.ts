@@ -7,6 +7,7 @@ import type {
   Evidence,
   Lookup,
   ModelReply,
+  Usage,
 } from "./contracts.js";
 
 const format =
@@ -74,6 +75,27 @@ export abstract class StructuredModel implements Model {
     );
   }
 }
+export function callUsage(
+  stage: string,
+  model: string,
+  started: number,
+  env: NodeJS.ProcessEnv,
+  input: number | null = null,
+  output: number | null = null,
+  cached = false,
+): Usage {
+  return {
+    stage,
+    model,
+    latencyMs: Date.now() - started,
+    inputTokens: input,
+    outputTokens: output,
+    estimatedCostUsd:
+      input === null || output === null || cached
+        ? null
+        : costEstimate(input, output, env),
+  };
+}
 export class Claude extends StructuredModel {
   readonly model: string;
   private sdk: Anthropic | null;
@@ -107,6 +129,7 @@ export class Claude extends StructuredModel {
         "Claude is blocked. Configure ANTHROPIC_API_KEY on the inbox server.",
       );
     const start = Date.now();
+    let usage: Usage | undefined;
     // The same schema describes the tool input and validates the returned object.
     const schema = z.toJSONSchema(shape, { target: "draft-7" });
     try {
@@ -124,6 +147,18 @@ export class Claude extends StructuredModel {
         ],
         tool_choice: { type: "tool", name: stage },
       });
+      usage = callUsage(
+        stage,
+        result.model,
+        start,
+        this.env,
+        result.usage.input_tokens,
+        result.usage.output_tokens,
+        Boolean(
+          result.usage.cache_creation_input_tokens ||
+          result.usage.cache_read_input_tokens,
+        ),
+      );
       const calls = result.content.filter(
         (b) => b.type === "tool_use" && b.name === stage,
       );
@@ -140,20 +175,15 @@ export class Claude extends StructuredModel {
       const validated = shape.safeParse(call.input);
       if (!validated.success)
         throw new Problem(502, "Claude returned an invalid structured result.");
-      const { input_tokens, output_tokens } = result.usage;
-      return {
-        value: validated.data,
-        usage: {
-          stage,
-          model: result.model,
-          inputTokens: input_tokens,
-          outputTokens: output_tokens,
-          latencyMs: Date.now() - start,
-          estimatedCostUsd: costEstimate(input_tokens, output_tokens, this.env),
-        },
-      };
+      return { value: validated.data, usage };
     } catch (e) {
-      if (e instanceof Problem) throw e;
+      usage ??= callUsage(stage, this.model, start, this.env);
+      if (e instanceof Problem) {
+        e.usage = usage;
+        throw e;
+      }
+      if (e instanceof Anthropic.APIError && e.status === 429)
+        throw new Problem(429, "Claude quota or rate limit reached.", usage);
       if (
         e instanceof Anthropic.APIError &&
         (e.status === 401 || e.status === 403)
@@ -161,10 +191,12 @@ export class Claude extends StructuredModel {
         throw new Problem(
           503,
           "Claude access was denied. Verify the server credential and model access.",
+          usage,
         );
       throw new Problem(
-        502,
+        503,
         "Claude request failed. Check model configuration, network and provider availability.",
+        usage,
       );
     }
   }
@@ -188,7 +220,9 @@ export function knowledgeClient(
     }
     if (!response.ok)
       throw new Problem(
-        503,
+        response.status === 429 || response.status === 502
+          ? response.status
+          : 503,
         `Knowledge Brain returned HTTP ${response.status}. Check its ingestion and model configuration.`,
       );
     try {

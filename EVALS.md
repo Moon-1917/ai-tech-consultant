@@ -26,7 +26,7 @@ With the default local data directory populated, reproduce this measurement from
 
 ### Deterministic tests
 
-The December 12 checkpoint passed 74 tests. The Python provider suite and cross-service test contributed 13. Knowledge contributed 16, inbox 27 and meetings 18. The TypeScript inbox and Vite production builds also succeeded. Run `python start.py --setup-only` and then `python verify.py`. The verification process clears provider credentials for its child processes. Starlette reports a test-client deprecation and Node 24 marks its SQLite interface experimental.
+The December 12 integration run passed 83 tests. The provider, evaluation and cross-service suites contributed 19. Knowledge contributed 16, inbox 29 and meetings 19. The TypeScript inbox and Vite production builds also succeeded. Run `python start.py --setup-only` and then `python verify.py`. The verification process clears provider credentials for its child processes. Starlette reports a test-client deprecation and Node 24 marks its SQLite interface experimental.
 
 The integration test starts the three services on loopback ports with temporary databases. A question first becomes an escalation. An expert approves an answer. The inbox and meeting services then receive the same citation over the Knowledge API. The test edits a draft, restarts the inbox and checks that the final reply survived. It also checks that a duplicate send fails and that a proposal download requires review and approval. The model transports in this test are fixtures.
 
@@ -64,5 +64,5 @@ For an authorized live run, add `--live` to the chosen provider command. Use `--
 
 Supply `--rates path-to-rates.json` to estimate prices. The file maps model IDs to pairs of current input and output USD per million tokens. The runner keeps missing prices unknown. Compare rate cards against provider billing if a model is redirected or uses a nonstandard pricing tier. Check the provider's current [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing) and [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing).
 
-Review each local case record for actual output, elapsed workflow time, available usage, estimated cost and error reason. Count blocked and failed requests separately. Compare pass rates with the same denominator, report coverage, and inspect the slowest workflows. A good model choice must retain acceptable human ratings on grounding, tone and omitted requirements. There is currently no measured model winner.
+Each model and task summary reports the fraction passing among scored cases and the number of cases scored. Latency sums application POST times, excluding evaluator lookups and grading. Cost averages require complete pricing across scored cases. An inbox escalation can be safe while leaving draft quality unscored. The report records that gap as blocked. Inspect the actual outputs, failure reasons and reviewer ratings before selecting a model. Live model selection remains open.
 

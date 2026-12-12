@@ -119,7 +119,13 @@ export function score(test: unknown, actual: unknown) {
           reply,
         );
   }
-  return { passed: Object.values(checks).every(Boolean), checks };
+  // Correct escalation establishes safe handling. Draft quality needs an actual draft.
+  const valid = Object.values(checks).every(Boolean);
+  return {
+    passed: valid && escalation ? null : valid,
+    draftEvaluated: !escalation && Boolean(e.draft),
+    checks,
+  };
 }
 if (
   process.argv[1] &&

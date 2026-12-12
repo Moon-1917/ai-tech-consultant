@@ -45,7 +45,7 @@ it("scores real expert escalations and rejects unavailable service as an answer"
       draft: null,
       evidence: { status: "escalated", answer: "", sources: [] },
     }).passed,
-  ).toBe(true);
+  ).toBeNull();
   expect(
     score(t, { ...e, status: "blocked", evidence: null, draft: null }).passed,
   ).toBe(false);

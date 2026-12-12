@@ -52,15 +52,12 @@ async def process(meeting_id: str):
 
     try:
         document = await produce(transcript, base, agreed, progress)
-    except ModelError as exc:
+    except (ModelError, WorkflowError) as exc:
         code = exc.status_code
         # Only persist the shared adapter's sanitized operator message.
-        store.finish(meeting_id, lease, "blocked" if code in (401, 403, 503) else "failed",
+        store.finish(meeting_id, lease, "blocked" if code in (401, 403, 429, 503) else "failed",
                      error=str(exc))
         raise HTTPException(code, str(exc)) from exc
-    except WorkflowError as exc:
-        store.finish(meeting_id, lease, "failed", error=str(exc))
-        raise HTTPException(502, str(exc)) from exc
     except BaseException:
         store.finish(meeting_id, lease, "failed", error="Processing interrupted. Retry this meeting.")
         raise
