@@ -93,6 +93,26 @@ async def test_rate_limit_retried_and_nonretryable_sanitized(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("error", "expected_code", "diagnosis"), [
+    ({"status": "INVALID_ARGUMENT", "message": "Invalid JSON schema"}, 502, "schema"),
+    ({"status": "INVALID_ARGUMENT", "details": [{"reason": "API_KEY_INVALID"}]}, 503, "credential"),
+    ({"status": "INVALID_ARGUMENT", "message": "Invalid request"}, 502, "invalid generation"),
+])
+async def test_gemini_bad_request_is_actionable_and_safe(monkeypatch, caplog, error, expected_code, diagnosis):
+    error["message"] = error.get("message", "") + " key=unit-test-only PRIVATE-MEETING-TEXT"
+    calls = mock_http(monkeypatch, httpx.Response(400, json={"error": error}))
+    with pytest.raises(ai.ModelError) as caught:
+        await ai.generate(task="meeting.estimate", system="Estimate", payload={"data": "PRIVATE-MEETING-TEXT"},
+                          schema=Reply)
+    assert len(calls) == 1
+    assert caught.value.status_code == expected_code
+    for output in [str(caught.value), caplog.text]:
+        assert "HTTP 400" in output and "INVALID_ARGUMENT" in output and diagnosis in output
+        assert "unit-test-only" not in output and "PRIVATE-MEETING-TEXT" not in output
+    assert "task=meeting.estimate" in caplog.text and "model=gemini-2.5-flash" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_provider_selection_and_missing_credentials(monkeypatch):
     assert ai.provider() == "gemini" and ai.configured()
     monkeypatch.delenv("GEMINI_API_KEY")

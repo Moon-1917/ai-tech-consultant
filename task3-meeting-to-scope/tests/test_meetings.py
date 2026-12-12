@@ -1,10 +1,12 @@
 import copy
+import json
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 import main
+import consultant_ai
 import store
 import workflow
 from models import Estimate, Scope
@@ -85,6 +87,75 @@ def test_intake_and_missing_key(client):
     saved = client.get(f"/meetings/{mid}").json()
     assert saved["status"] == "blocked" and saved["transcript"] == INPUT["transcript"]
     assert saved["document"] is None
+
+
+def test_gemini_estimate_rejection_then_saved_meeting_retry(client, monkeypatch, caplog):
+    """Exercise the actual Gemini adapter and SQLite history with an offline HTTP transport."""
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret")
+    monkeypatch.setenv("MEETING_MODEL", "gemini-2.5-flash")
+    outputs = {
+        "Findings": {"facts": [{"observation": "City filter", "quote": INPUT["transcript"]}], "questions": []},
+        "Scope": SCOPE, "Estimate": {"tasks": [TASK]}, "Validation": VALIDATION, "Proposal": PROPOSAL,
+    }
+    estimates = []
+
+    def respond(request):
+        if request.url.path == "/query":
+            return httpx.Response(200, json=BRAIN)
+        assert request.url.path == "/v1beta/models/gemini-2.5-flash:generateContent"
+        body = json.loads(request.content)
+        config = body["generationConfig"]
+        assert config["responseMimeType"] == "application/json"
+        schema = config["responseJsonSchema"]
+        name = schema["title"]
+        if name == "Estimate":
+            estimates.append(schema)
+            if len(estimates) == 1:
+                return httpx.Response(400, json={"error": {
+                    "status": "INVALID_ARGUMENT",
+                    "message": "The specified schema produces too many states. test-secret private-data",
+                    "details": [{"fieldViolations": [{"field": "generation_config.response_json_schema",
+                                                       "description": "test-secret private-data"}]}],
+                }})
+        return httpx.Response(200, json={"candidates": [
+            {"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(outputs[name])}]}}
+        ]})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient",
+                        lambda **kwargs: original(transport=httpx.MockTransport(respond), **kwargs))
+    mid = create(client)
+    failed = client.post(f"/meetings/{mid}/process")
+    assert failed.status_code == 502 and len(estimates) == 1
+    assert "Estimate" in failed.text and "INVALID_ARGUMENT" in failed.text
+    assert "complexity" in failed.text and "responsejsonschema" in caplog.text
+    saved = client.get(f"/meetings/{mid}").json()
+    assert saved["status"] == "failed" and saved["transcript"] == INPUT["transcript"]
+    for output in (failed.text, caplog.text, json.dumps(saved["history"])):
+        assert "test-secret" not in output and "private-data" not in output
+    retried = draft(client, mid)
+    assert retried["revision"] == 2 and retried["transcript"] == INPUT["transcript"]
+    assert retried["document"]["estimate"]["tasks"] == [TASK]
+    assert [h["action"] for h in retried["history"]] == ["received", "failed", "draft"]
+    assert len(estimates) == 2
+    for schema in estimates:
+        assert schema["required"] == ["tasks"]
+        assert "maxItems" not in schema["properties"]["tasks"]
+        item = schema["$defs"]["WorkItem"]
+        assert "minItems" not in item["properties"]["requirements"]
+        assert "maximum" not in item["properties"]["high_hours"]
+        assert "low_hours" in item["required"]
+
+
+def test_estimate_bounds_stay_local():
+    original = Estimate.model_json_schema()
+    assert original["properties"]["tasks"]["maxItems"] == 120
+    assert consultant_ai.gemini_schema(original)["properties"]["tasks"]["maxItems"] == 120
+    with pytest.raises(ValueError):
+        Estimate.model_validate({"tasks": [{**TASK, "id": f"T-{i}"} for i in range(1, 122)]})
+    for invalid in ({"low_hours": 0}, {"high_hours": 10001}, {"requirements": []}):
+        with pytest.raises(ValueError):
+            Estimate.model_validate({"tasks": [{**TASK, **invalid}]})
 
 
 def test_draft_handoffs_and_approval(client, mocked):

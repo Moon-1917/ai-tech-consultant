@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import os
 import re
@@ -17,6 +18,7 @@ from pydantic import BaseModel, ValidationError
 
 T = TypeVar("T", bound=BaseModel)
 DEFAULT_MODELS = {"gemini": "gemini-2.5-flash", "anthropic": "claude-haiku-4-5-20251001"}
+logger = logging.getLogger(__name__)
 
 
 class ModelError(RuntimeError):
@@ -120,21 +122,84 @@ async def generate(*, system: str, payload: object, schema: type[T], task: str, 
                      time.monotonic() - started, valid, not cached)
 
 
-def gemini_schema(value: dict) -> dict:
+def gemini_schema(value: dict, *, include_bounds: bool = True) -> dict:
     """Send Google's JSON Schema subset. Validate the full Pydantic schema locally."""
-    keys = {"type", "title", "description", "enum", "minimum", "maximum", "minItems", "maxItems",
-            "required", "additionalProperties", "$ref", "format"}
+    keys = {"type", "title", "description", "enum", "required", "additionalProperties", "$ref", "format"}
+    if include_bounds:
+        keys.update(("minimum", "maximum", "minItems", "maxItems"))
     result = {key: item for key, item in value.items() if key in keys}
     for key in ("properties", "$defs"):
         if key in value:
-            result[key] = {k: gemini_schema(child) for k, child in value[key].items()}
+            result[key] = {k: gemini_schema(child, include_bounds=include_bounds) for k, child in value[key].items()}
     if "items" in value:
-        result["items"] = gemini_schema(value["items"])
+        result["items"] = gemini_schema(value["items"], include_bounds=include_bounds)
     if "anyOf" in value:
-        result["anyOf"] = [gemini_schema(item) for item in value["anyOf"]]
+        result["anyOf"] = [gemini_schema(item, include_bounds=include_bounds) for item in value["anyOf"]]
     if "const" in value:
         result["enum"] = [value["const"]]
     return result
+
+
+def gemini_request_fields(details: list) -> list[str]:
+    """Only surface known request field names. Google may echo input in descriptions."""
+    fields = []
+    for detail in details:
+        if not isinstance(detail, dict) or not isinstance(detail.get("fieldViolations"), list):
+            continue
+        for violation in detail["fieldViolations"]:
+            field = violation.get("field") if isinstance(violation, dict) else None
+            if not isinstance(field, str):
+                continue
+            for part in field.split("."):
+                name = part.split("[")[0].replace("_", "").lower()
+                if name in {"generationconfig", "responsejsonschema", "responseschema", "responsemimetype",
+                            "maxoutputtokens", "contents", "systeminstruction", "model", "minitems",
+                            "maxitems", "maximum", "minimum", "additionalproperties"} and name not in fields:
+                    fields.append(name)
+    return fields
+
+
+def gemini_failure(response: httpx.Response, body: dict) -> ModelError:
+    """Translate Google RPC errors without persisting raw provider text or request data."""
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+    error = data.get("error") if isinstance(data, dict) else None
+    error = error if isinstance(error, dict) else {}
+    status = error.get("status")
+    if status not in ("INVALID_ARGUMENT", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED",
+                      "UNAUTHENTICATED", "NOT_FOUND", "FAILED_PRECONDITION", "UNAVAILABLE", "INTERNAL"):
+        status = "UNKNOWN"
+    message = str(error.get("message", "")).lower()
+    details = error.get("details") if isinstance(error.get("details"), list) else []
+    reasons = [d.get("reason") for d in details if isinstance(d, dict)]
+    fields = gemini_request_fields(details)
+    code = response.status_code
+    category = "provider request failed"
+    http_status = 503
+    if code in (401, 403) or "API_KEY_INVALID" in reasons or "api key not valid" in message:
+        category = "rejected credential or model access"
+    elif code == 429:
+        category = "rate limit or quota exhausted"
+        http_status = 429
+    elif code == 404:
+        category = "model unavailable for this API or method"
+    elif code == 400:
+        http_status = 502
+        if "too many states" in message or "too complex" in message or "exceeds the maximum allowed nesting" in message:
+            category = "structured output schema exceeds the provider complexity limit"
+        elif "schema" in message or "responsejsonschema" in fields:
+            category = "invalid structured output schema"
+        elif "invalid json payload" in message:
+            category = "invalid JSON payload"
+        else:
+            category = "invalid generation request"
+    schema = body["generationConfig"]["responseJsonSchema"]
+    # The title comes from our Pydantic model, never from a transcript or provider response.
+    title = schema.get("title", "response")
+    field_hint = f" Fields: {', '.join(fields)}." if fields else ""
+    return ModelError(f"Gemini {title} (HTTP {code}, {status}): {category}.{field_hint}", http_status)
 
 
 async def gemini_request(url: str, key: str, body: dict) -> dict:
@@ -155,16 +220,12 @@ async def gemini_request(url: str, key: str, body: dict) -> dict:
                     if not isinstance(value, dict):
                         raise ModelError("Gemini returned an invalid response.", 502)
                     return value
-                if result.status_code in (401, 403):
-                    raise ModelError("Gemini rejected the server credential or model access.")
                 retryable = result.status_code in (408, 429, 500, 502, 503, 504)
                 retry_after = result.headers.get("Retry-After", "")
                 if retry_after.isdecimal():
                     delay = max(delay, int(retry_after))
                 if attempt == 2 or not retryable or delay > 10:
-                    detail = " Check the model, API key and request configuration." if result.status_code == 400 else ""
-                    raise ModelError(f"Gemini request failed (provider HTTP {result.status_code}).{detail}",
-                                     429 if result.status_code == 429 else 503)
+                    raise gemini_failure(result, body)
             await asyncio.sleep(delay)
     raise ModelError("Gemini request failed after retries.")
 
@@ -174,6 +235,13 @@ async def gemini_generate(key: str, system: str, payload: object, schema: type[T
     model = selected_model(task).removeprefix("models/")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", model):
         raise ModelError("Invalid Gemini model identifier.")
+    # Counting up to 120 nested WorkItems can expand Gemini's constrained decoding
+    # grammar. Keep these limits in Pydantic and give the estimator explicit guidance.
+    estimating = task == "meeting.estimate"
+    wire_schema = gemini_schema(schema.model_json_schema(), include_bounds=not estimating)
+    if estimating:
+        system += (" Return at most 120 tasks. Each needs at least one requirement ID, and "
+                   "0 < low_hours <= high_hours <= 10000. Use task IDs like T-1 and requirement IDs like R-1.")
     parts = [{"text": json.dumps(payload, ensure_ascii=False)}]
     for image in images:
         source = image.get("source", {})
@@ -184,10 +252,14 @@ async def gemini_generate(key: str, system: str, payload: object, schema: type[T
                                              "Disclose missing evidence."}]},
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 8192,
-                                 "responseJsonSchema": gemini_schema(schema.model_json_schema())}}
+                                 "responseJsonSchema": wire_schema}}
     started = time.monotonic()
-    result = await gemini_request(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                                  key, body)
+    try:
+        result = await gemini_request(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                                      key, body)
+    except ModelError as exc:
+        logger.warning("Gemini generation failed task=%s model=%s error=%s", task, model, exc)
+        raise
     valid = False
     try:
         candidates = result.get("candidates", [])
