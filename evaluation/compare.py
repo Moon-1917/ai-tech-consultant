@@ -6,6 +6,7 @@ from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import socket
@@ -55,15 +56,37 @@ def summarize(rows):
         costs = [r["estimated_usd"] for r in scored if r["estimated_usd"] is not None]
         groups.append({
             "model": model,
+            "reported_models": sorted({call["model"] for r in group for call in (r["usage"] or [])
+                                       if call.get("model")}),
             "task": task,
             "counts": dict(Counter(r["status"] for r in group)),
             "scored": len(scored),
             "pass_fraction": sum(r["status"] == "PASS" for r in scored) / len(scored) if scored else None,
-            "median_latency_s": median(latencies) if latencies else None,
+            "median_latency_s": median(latencies) if latencies and len(latencies) == len(scored) else None,
             "priced_cases": len(costs),
             "mean_estimated_usd": sum(costs) / len(costs) if costs and len(costs) == len(scored) else None,
         })
     return groups
+
+
+def publish(root, folder, rows, summary):
+    """Keep every plan, but never let a dry run hide a measured comparison."""
+    outputs = [(folder / "cases.json", rows), (folder / "summary.json", summary)]
+    if any(group["scored"] for group in summary["groups"]):
+        outputs.append((root / "latest.json", summary))
+    for path, content in outputs:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(content, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+
+
+def validate_rates(rates):
+    if not isinstance(rates, dict) or any(
+        not isinstance(pair, list) or len(pair) != 2 or any(
+            type(price) not in (int, float) or not math.isfinite(price) or price < 0 for price in pair
+        ) for pair in rates.values()
+    ):
+        raise ValueError("Rates must map each model to two finite, nonnegative prices.")
 
 
 def free_ports(n):
@@ -215,6 +238,8 @@ def main():
     else:
         key=os.getenv("ANTHROPIC_API_KEY")
     models=args.models or MODELS[args.provider]
+    if len(set(models)) != len(models) or len(set(args.tasks)) != len(args.tasks):
+        parser.error("Model and task identifiers must be unique.")
     rows=plans(args.provider,models,args.tasks,args.limit)
     root=ROOT/"evaluation/runs"
     root.mkdir(exist_ok=True,parents=True)
@@ -222,6 +247,7 @@ def main():
     folder=root/run_id
     folder.mkdir()
     rates=json.loads(args.rates.read_text()) if args.rates else {}
+    validate_rates(rates)
     reason=("Actual workflow responses; automated checks require human review." if args.live else
             "Live generation was not requested. No model scores, latency or cost were measured.")
     if not key:
@@ -234,10 +260,7 @@ def main():
                 else "PARTIAL" if any(k in counts for k in ("BLOCKED","NOT RUN","ERROR")) else "FINISHED")
         summary={"id":run_id,"provider":args.provider,"models":models,"status":status,
                  "counts":counts,"groups":summarize(rows),"reason":reason}
-        for path,content in ((folder/"cases.json",rows),(folder/"summary.json",summary),(root/"latest.json",summary)):
-            tmp=path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(content,indent=2,ensure_ascii=False),encoding="utf-8")
-            tmp.replace(path)
+        publish(root,folder,rows,summary)
         return summary
     save()
     if args.live and key:

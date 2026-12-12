@@ -2,7 +2,7 @@
 import httpx
 import pytest
 
-from evaluation.compare import adapter, inbox, plans, summarize
+from evaluation.compare import adapter, inbox, plans, publish, summarize, validate_rates
 
 
 def test_every_planned_suite_has_enough_cases_and_missing_measurements_stay_unknown():
@@ -24,6 +24,33 @@ def test_blocked_cases_and_partial_costs_do_not_inflate_comparisons():
     assert result["scored"] == 2 and result["pass_fraction"] == 0.5
     assert result["median_latency_s"] == 2
     assert result["priced_cases"] == 1 and result["mean_estimated_usd"] is None
+
+
+def test_dry_run_cannot_replace_last_scored_report(tmp_path):
+    plan = tmp_path / "plan"
+    plan.mkdir()
+    rows = plans("anthropic", ["requested"], ["task1"], 2)
+    latest = tmp_path / "latest.json"
+    publish(tmp_path, plan, rows, {"groups": summarize(rows)})
+    assert not latest.exists() and (plan / "summary.json").exists()
+    rows[0].update(status="FAIL", usage=[{"model": "resolved"}], latency_s=1)
+    rows[1].update(status="PASS")
+    groups = summarize(rows)
+    assert groups[0]["reported_models"] == ["resolved"]
+    assert groups[0]["median_latency_s"] is None
+    publish(tmp_path, plan, rows, {"groups": groups})
+    before = latest.read_bytes()
+    for row in rows:
+        row.update(status="BLOCKED")
+    publish(tmp_path, plan, rows, {"groups": summarize(rows)})
+    assert latest.read_bytes() == before
+
+
+@pytest.mark.parametrize("bad", [[-1, 0], [0], [True, 1], [float("nan"), 1]])
+def test_price_input_rejects_invalid_rates(bad):
+    with pytest.raises(ValueError):
+        validate_rates({"model": bad})
+    validate_rates({"model": [0, 1.25]})
 
 
 @pytest.mark.asyncio
