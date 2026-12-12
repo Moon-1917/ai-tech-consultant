@@ -1,6 +1,7 @@
 """One-command local setup and supervised service launcher."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -73,9 +74,10 @@ def wait_for_services(processes, ports):
         for port in list(pending):
             try:
                 with local.open(f"http://127.0.0.1:{port}/health", timeout=1) as response:
-                    if response.status == 200:
+                    health = json.load(response)
+                    if response.status == 200 and isinstance(health, dict) and health.get("status") == "ok":
                         pending.remove(port)
-            except (URLError, TimeoutError, ConnectionError):
+            except (URLError, TimeoutError, ConnectionError, json.JSONDecodeError):
                 pass
         if pending:
             time.sleep(0.2)
