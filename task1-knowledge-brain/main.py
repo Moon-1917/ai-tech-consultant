@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 from consultant_ai import ClaudeError, configured, generate, provider
 from crawler import synchronize, syncing
 from retrieval import index
-from store import connect, initialize, many, now, one, record_issue, resolve
+from store import approved_answer, connect, initialize, many, now, one, record_issue, resolve
 
 QuestionText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
 AnswerText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16000)]
@@ -106,6 +106,10 @@ def health():
 
 @app.post("/query", response_model=Reply)
 async def query(body: Question):
+    approved = approved_answer(body.question)
+    if approved:
+        return Reply(status="answered", answer=approved["answer"],
+                     sources=[Source(title=approved["title"], url=approved["url"], images=[])])
     evidence = await asyncio.to_thread(index.search, body.question)
 
     def escalate(reason):
@@ -162,6 +166,8 @@ def ingestion_status():
         (SELECT count(*) FROM images i JOIN articles a ON a.url=i.article WHERE a.active AND i.state='pending') pending_images,
         (SELECT count(*) FROM articles WHERE state='failed') failed""")
     return {**counts, "running":syncing() or bool(app.state.job and not app.state.job.done()),
+            "failures":many("""SELECT url,error FROM articles WHERE state='failed'
+                               ORDER BY checked DESC, url LIMIT 10"""),
             "recent_runs":many("SELECT * FROM runs ORDER BY id DESC LIMIT 12")}
 
 
@@ -173,7 +179,8 @@ def articles(limit: int = Query(100, ge=1, le=2000), offset: int = Query(0, ge=0
 
 @app.get("/ingestion/images")
 def image_status(article: str = Query(min_length=1, max_length=3000)):
-    return many("""SELECT i.url,context,description,i.state,i.checked FROM images i JOIN articles a ON a.url=i.article
+    return many("""SELECT i.url,context,CASE WHEN i.state='ready' THEN description END AS description,i.state,i.checked
+        FROM images i JOIN articles a ON a.url=i.article
         WHERE article=? AND a.active ORDER BY i.url""", (article,))
 
 

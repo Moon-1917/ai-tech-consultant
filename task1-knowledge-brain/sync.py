@@ -19,7 +19,8 @@ async def main():
     async with httpx.AsyncClient(timeout=20) as client:
         result = await synchronize(args.limit, client=client)
     print(json.dumps(result))
-    return 0 if result["state"] == "complete" else 1
+    # A bounded pilot can be successful while more URLs remain queued.
+    return 0 if result["state"] in ("complete", "partial") and not result["failed"] else 1
 
 
 if __name__ == "__main__":

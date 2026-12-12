@@ -1,5 +1,6 @@
 import asyncio
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
@@ -7,7 +8,7 @@ from fastapi.testclient import TestClient
 
 import crawler
 import main
-from store import database, many, one
+from store import database, many, one, record_issue
 
 SITE = "https://support.brilliantdirectories.com"
 URL = SITE + "/support/solutions/articles/101-mailbox"
@@ -59,7 +60,8 @@ def crawl(pages, inventory=None, *, extra=None, limit=None):
 def test_manifest_resume_and_incremental_update(api):
     two = URL + "-second"
     pages = {URL:HTML,two:HTML}
-    assert crawl(pages, limit=1)[0]["processed"] == 1
+    pilot = crawl(pages, limit=1)[0]
+    assert pilot["processed"] == 1 and pilot["state"] == "partial" and not pilot["failed"]
     first = many("SELECT id FROM chunks ORDER BY id")
     run, req = crawl(pages)
     assert run["processed"] == 1 and two in req and URL not in req
@@ -142,6 +144,60 @@ def test_expert_review_and_immutable_history(api):
     assert len(api.get("/evaluation/expert-cases").json()) == 1
 
 
+def test_repeated_escalations_keep_original_evidence_and_draft(api):
+    initial = "Where is the Mailbox tab?"
+    item = api.post("/query", json={"question": initial}).json()["escalation_id"]
+    api.post(f"/escalations/{item}/resolve", json={"answer": "Checking settings.", "approved": False}).raise_for_status()
+    before = api.get("/escalations").json()
+    crawl({URL: HTML})
+    # A manual case can have both a different reason and newly available evidence.
+    repeated = api.post("/escalations", json={"question": "where is\n the   MAILBOX TAB?"}).json()
+    assert repeated == {"id": item}
+    assert api.get("/escalations").json() == before
+    assert api.post("/escalations", json={"question": "Where is the Mailbox 2 tab?"}).json()["id"] != item
+
+
+def test_parallel_questions_create_one_open_case(api):
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        ids = list(pool.map(lambda i: record_issue("Same question?", [{"score": i}], f"Reason {i}"), range(8)))
+    assert len(set(ids)) == len(api.get("/escalations").json()) == 1
+
+
+def test_exact_approved_question_returns_version_without_generation(api):
+    question = {"question": "Where is the export file?"}
+    case = api.post("/escalations", json=question).json()["id"]
+    route = f"/escalations/{case}/resolve"
+    for version, answer in enumerate(["Open Reports.", "Open Downloads."], start=1):
+        api.post(route, json={"answer": answer, "approved": True}).raise_for_status()
+        result = api.post("/query", json=question).raise_for_status().json()
+        assert result["answer"] == answer and result["status"] == "answered"
+        assert result["sources"][0]["url"].endswith(f"/escalations/{case}/versions/{version}")
+    other = api.post("/escalations", json=question).json()["id"]
+    assert other != case
+    api.post(f"/escalations/{other}/resolve", json={"answer": "Open Settings.", "approved": True}).raise_for_status()
+    # Conflicting approvals require the usual evidence review (provider absent in this test).
+    assert api.post("/query", json=question).status_code == 503
+
+
+def test_hybrid_retrieval_needs_topic_match_and_diversifies_articles(api):
+    second = URL + "-second"
+    repeated = "".join(f"<h2>Mailbox {i}</h2><p>Mailbox settings</p>" for i in range(9))
+    crawl({URL: f"<article><h1>What does the mailbox do?</h1>{repeated}</article>",
+           second: "<article><h1>Mailbox settings</h1><p>To create a mailbox, open Domain Manager.</p></article>"})
+    assert not main.index.search("What does the telescope do?")
+    rows = main.index.search("Mailbox settings")
+    assert len(rows) == 6 and {r["url"] for r in rows[:2]} == {URL, second}
+
+
+def test_long_paragraph_splits_with_heading_and_preserves_text():
+    paragraph = "Mailbox export settings " * 220 + "x" * 3800
+    article = crawler.extract(f"<article><h1>Title</h1><h2>Export</h2><p>{paragraph}</p></article>".encode(), URL)
+    texts = [section.removeprefix("Export\n") for section, _ in article.sections]
+    assert all(section.startswith("Export\n") for section, _ in article.sections)
+    assert all(0 < len(text) <= crawler.CHUNK_BODY_CHARS for text in texts)
+    assert "".join(texts).replace(" ", "") == paragraph.replace(" ", "")
+
+
 @pytest.mark.parametrize("provider_name,key", [("gemini","GEMINI_API_KEY"), ("gemini","GOOGLE_API_KEY"), ("anthropic","ANTHROPIC_API_KEY")])
 def test_vision_is_opt_in_and_reindexes_descriptions(api, monkeypatch, provider_name, key):
     monkeypatch.setenv("LLM_PROVIDER",provider_name)
@@ -173,4 +229,28 @@ def test_offsite_images_are_never_fetched(api, monkeypatch):
     result, req = crawl({URL:HTML.replace(IMG,other)})
     assert result["processed"] == 1 and other not in req
     assert one("SELECT state FROM images")["state"] == "restricted"
+
+
+def test_changed_image_context_hides_old_description_when_vision_disabled(api, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-test-only")
+    monkeypatch.setenv("KNOWLEDGE_VISION", "1")
+    calls = []
+
+    async def vision(**args):
+        calls.append(args["payload"]["nearby_text"])
+        return crawler.Screenshot(description="Obsolete label" if len(calls) == 1 else "Updated label", uncertainty="")
+
+    monkeypatch.setattr(crawler, "generate", vision)
+    crawl({URL: HTML}, extra={IMG: b"same bytes"})
+    assert main.index.search("obsolete")
+    monkeypatch.setenv("KNOWLEDGE_VISION", "0")
+    changed = {URL: HTML.replace("Domain Manager", "Domain Console")}
+    inventory = sitemap([(URL, "2026-01-03")])
+    _, requests = crawl(changed, inventory)
+    assert IMG not in requests and not main.index.search("obsolete")
+    image = api.get("/ingestion/images", params={"article": URL}).json()[0]
+    assert image["state"] == "pending" and image["description"] is None
+    monkeypatch.setenv("KNOWLEDGE_VISION", "1")
+    crawl(changed, inventory, extra={IMG: b"same bytes"})
+    assert len(calls) == 2 and main.index.search("updated")
 

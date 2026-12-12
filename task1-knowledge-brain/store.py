@@ -75,20 +75,43 @@ def many(sql: str, args=()):
         return [dict(r) for r in db.execute(sql, args)]
 
 
-def record_issue(question, evidence, reason):
-    data = json.dumps(evidence)
+def question_key(question: str) -> str:
+    # Keep punctuation, numbers and word order. Different products, limits and
+    # settings can be just one token apart.
+    return " ".join(question.split()).casefold()
+
+
+def record_issue(question: str, evidence: list[dict], reason: str) -> int:
+    key = question_key(question)
     with connect() as db:
+        # Serialize lookup and insertion so parallel requests cannot create two
+        # cases. Keep the original evidence, wording and any draft intact.
         db.execute("BEGIN IMMEDIATE")
-        existing = db.execute(
-            "SELECT id FROM escalations WHERE question=? AND evidence=? AND reason=? AND status IN ('open','draft')",
-            (question, data, reason),
-        ).fetchone()
-        if existing:
-            return existing["id"]
+        unresolved = db.execute(
+            """SELECT id,question FROM escalations WHERE status IN ('open','draft')
+               ORDER BY status='draft' DESC, id DESC"""
+        )
+        for case in unresolved:
+            if question_key(case["question"]) == key:
+                return case["id"]
         return db.execute(
             "INSERT INTO escalations(question,evidence,reason,created) VALUES(?,?,?,?)",
-            (question, data, reason, now()),
+            (question, json.dumps(evidence), reason, now()),
         ).lastrowid
+
+
+def approved_answer(question: str) -> dict | None:
+    """Reuse a verbatim human decision only when current approvals agree."""
+    matches = many(
+        """SELECT p.answer, a.title, a.url
+           FROM escalations e JOIN approvals p ON p.case_id=e.id AND p.version=e.version
+           JOIN articles a ON a.source='expert:' || e.id AND a.active=1
+           WHERE e.status='approved' AND p.question=?
+           ORDER BY p.approved_at DESC""", (question,)
+    )
+    if len({row["answer"] for row in matches}) == 1:
+        return matches[0]
+    return None
 
 
 def replace_chunks(db, url, sections):
