@@ -98,10 +98,11 @@ def serve():
     env["INBOX_URL"] = f"http://127.0.0.1:{inbox}"
     env["MEETINGS_URL"] = f"http://127.0.0.1:{meetings}"
     processes = []
-    commands = [(ROOT/"task1-knowledge-brain",python_service("main:app",knowledge)),
-                (INBOX,["node","dist/server.js"]),
-                (ROOT/"task3-meeting-to-scope",python_service("main:app",meetings)),
-                (ROOT,python_service("gateway:app",desk))]
+    commands = [
+        (ROOT / "task1-knowledge-brain", python_service("main:app", knowledge)),
+        (INBOX, ["node", "dist/server.js"]),
+        (ROOT / "task3-meeting-to-scope", python_service("main:app", meetings)),
+    ]
     for port in ports:
         with socket.socket() as probe:
             try:
@@ -111,7 +112,10 @@ def serve():
     try:
         for cwd, cmd in commands:
             processes.append(subprocess.Popen(cmd,cwd=cwd,env={**env,"PORT":str(inbox),"HOST":"127.0.0.1"}))
-        wait_for_services(processes, ports)
+        # A bookmarked URL should never serve a dashboard with a half-started backend.
+        wait_for_services(processes, (knowledge, inbox, meetings))
+        processes.append(subprocess.Popen(python_service("gateway:app", desk), cwd=ROOT, env=env))
+        wait_for_services(processes, (desk,))
         print(f"Consultant desk: http://127.0.0.1:{desk}",flush=True)
         while True:
             for proc in processes:
