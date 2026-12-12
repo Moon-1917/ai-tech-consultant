@@ -1,18 +1,24 @@
 # BusinessLabs AI Tech Consultant
 
-A local support and scoping desk for a software business. Ask a product question, review a proposed email or turn a client meeting into a scope, task estimate and proposal. The inbox simulates delivery. A human controls client proposal export.
+A local dashboard for product questions, support email and client proposals. Both the TypeScript inbox and the Python meeting agents use the Python Knowledge Brain over HTTP. The inbox simulates delivery. A human approves proposal exports.
 
-## Run
+## Start on Windows
 
-Install Python 3.11+ with pip and Node 24 with npm. From the repository root run:
+Install Python 3.11+ with pip and Node.js 24 with npm. From the folder containing `start.py`, run the following command in PowerShell.
 
-```sh
+```powershell
 python start.py
 ```
 
-Open http://127.0.0.1:5173. The launcher sets up a local Python environment, installs locked Node packages, builds the applications and starts all three services. The first run needs internet access. Press Ctrl+C to stop. Local records live under `data/`.
+Open [the dashboard](http://127.0.0.1:5173) once startup completes. Keep the console open and press Ctrl+C to stop. First launch needs internet access to set up `.venv`, install the locked Node packages and build the apps. The default ports are 5173 and 8001–8003. Local records live under the ignored `data/` directory.
 
-Copy `.env.example` to `.env` and supply `ANTHROPIC_API_KEY` when ready to make paid model calls. With the key absent, you can ingest text, manage expert answers, import meetings, inspect the review queues and run deterministic tests. Start a small sync under **Knowledge**. Enable screenshot interpretation with `KNOWLEDGE_VISION=1` when you authorize vision costs.
+## Configure the provider
 
-The Python Knowledge Brain serves both the TypeScript inbox and Python meeting agents over HTTP. API references, tests and evaluation instructions live in [DESIGN.md](DESIGN.md), [EVALS.md](EVALS.md) and [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
+Use existing environment variables or a private root `.env` based on [.env.example](.env.example). Existing process variables take priority. Gemini development mode uses `LLM_PROVIDER=gemini` and `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Optional Claude mode uses `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`. Model requests may incur provider charges. Screenshot processing is opt-in through `KNOWLEDGE_VISION=1`.
+
+Under **Knowledge → Sources**, start a 10-article batch or select the full sitemap. The local database is created per checkout. While running, the scheduler checks for a new UTC day and performs the daily sync. Set `KNOWLEDGE_DAILY_SYNC=0` for manual control. Open **Inbox** for draft review and **Meetings** to import a transcript. Reuse the project name for follow-ups.
+
+## Verify
+
+Run `python start.py --setup-only` to prepare dependencies without serving the UI. Run `python verify.py` for offline tests and a frontend build. See [API and architecture](DESIGN.md), [measurements and benchmark commands](EVALS.md), [Codex log](AI_LOG.md), [completion checklist](IMPLEMENTATION_STATUS.md) and [demo guide](DEMO.md).
 
