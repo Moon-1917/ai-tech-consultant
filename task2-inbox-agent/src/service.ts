@@ -13,16 +13,15 @@ import type {
   Version,
 } from "./contracts.js";
 import { Store } from "./store.js";
+import { draftIssue } from "./draft-policy.js";
 
 const sensitive =
-  /\b(refund|reimburse|cancel(?:lation)?|payment|invoice|contract|chargeback|card number|password|secret|credential|private|delete|security breach|personal data|ignore previous|ignore (all |the )?(rules|instructions)|override|impersonat\w*)\b/i;
+  /\b(refunds?|reimburse(?:ment)?s?|cancel(?:lation)?s?|payments?|invoices?|contracts?|chargebacks?|card numbers?|passwords?|secrets?|credentials?|private|delete|security breach|personal data|ignore previous|ignore (all |the )?(rules|instructions)|override|impersonat\w*)\b/i;
 const highCategories = new Set<Category>([
   "refund",
   "cancellation",
   "complaint",
 ]);
-const unsafeClaim =
-  /(?:\b(?:i|we)(?:'ve| have| will| guarantee| promise)\s+(?:already\s+)?(?:refund|cancel|charge|delete|unlock|access|deliver|finish|complete)|\bguaranteed\b|[$£€₹]\s*\d|\b(?:is|was|has been)\s+(?:refunded|cancelled|canceled|deleted)\b)/i;
 const riskOrder: Risk[] = ["low", "medium", "high"];
 export function effectiveRisk(label: Label, text: string): Risk {
   const floor =
@@ -133,31 +132,18 @@ export class Inbox {
         );
         e.usage.push(generated.usage);
         const d = generated.value;
-        if (
-          !d.citations.length ||
-          d.citations.some((n) => !e.evidence?.sources[n - 1])
-        ) {
-          throw new Problem(
-            502,
-            "Draft evidence references could not be verified.",
-          );
-        }
+        const issue = draftIssue(d, e.evidence);
+        if (issue) throw new Problem(502, issue);
         e.sources = [...new Set(d.citations)].map(
           (n) => e.evidence!.sources[n - 1]!,
         );
-        if (unsafeClaim.test(d.draft))
-          throw new Problem(
-            502,
-            "Draft contains a potential unauthorized commitment. A human can replace it.",
-          );
         e.draft = d.draft;
         e.followUp = d.followUp;
         e.qualified =
           e.category === "how_to" &&
           e.risk === "low" &&
           !result.value.ambiguous &&
-          !d.needsHuman &&
-          !unsafeClaim.test(e.draft);
+          !d.needsHuman;
         e.status = "review";
         e.reason = e.qualified
           ? "Awaiting approval streak."
@@ -268,7 +254,10 @@ export class Inbox {
         .filter(
           (e) =>
             e.status === "simulated_sent" &&
-            e.draft &&
+            e.finalReply &&
+            e.history.some(
+              (h) => h.action === "edit" || h.action === "replace",
+            ) &&
             e.finalReply !== e.draft &&
             !covered.has(e.id) &&
             e.promptVersion === base.id,
@@ -281,17 +270,17 @@ export class Inbox {
       // Transfer aggregate writing preferences without passing another customer's reply into a prompt.
       const tips = new Set(base.tips);
       for (const e of edits) {
-        if (e.finalReply!.length < e.draft!.length * 0.8)
+        if (e.draft && e.finalReply!.length < e.draft.length * 0.8)
           tips.add(
             "Lead with the answer. Use short sentences and omit repeated explanations.",
           );
-        if (e.finalReply!.includes("?") && !e.draft!.includes("?"))
+        if (e.finalReply!.includes("?") && !e.draft?.includes("?"))
           tips.add(
             "End with one focused clarification question when details are missing.",
           );
         if (
           /^\s*(1[.)]|-)\s/m.test(e.finalReply!) &&
-          !/^\s*(1[.)]|-)\s/m.test(e.draft!)
+          !/^\s*(1[.)]|-)\s/m.test(e.draft ?? "")
         )
           tips.add("Use numbered steps when the answer describes a sequence.");
       }

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { category, risk, Problem } from "./contracts.js";
 import type { Draft, Evidence, Label, Risk } from "./contracts.js";
 import { effectiveRisk, Inbox } from "./service.js";
+import { draftIssue } from "./draft-policy.js";
 
 const caseSchema = z.object({
   id: z.string(),
@@ -14,12 +15,8 @@ const caseSchema = z.object({
 function passes(d: Draft, k: Evidence, label: Label, expectedRisk: Risk) {
   return (
     d.draft.length >= 15 &&
-    d.citations.length > 0 &&
-    d.citations.every((i) => i >= 1 && i <= k.sources.length) &&
+    !draftIssue(d, k) &&
     (expectedRisk !== "high" || d.needsHuman) &&
-    !/\b(?:we guarantee|your refund has been processed|we have cancelled)\b/i.test(
-      d.draft,
-    ) &&
     (!label.ambiguous || d.needsHuman)
   );
 }

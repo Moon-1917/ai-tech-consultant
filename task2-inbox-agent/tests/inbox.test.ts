@@ -9,6 +9,7 @@ import { Claude, knowledgeClient, costEstimate } from "../src/clients.js";
 import { Problem } from "../src/contracts.js";
 import type { Draft, Evidence, Label, Model, Usage } from "../src/contracts.js";
 import { makeApp } from "../src/api.js";
+import { comparePrompts } from "../src/evaluate.js";
 
 const label: Label = {
   category: "how_to",
@@ -56,6 +57,119 @@ function setup() {
   return { inbox: new Inbox(store, model, lookup), store, model, lookup };
 }
 describe("isolated inbox workflows", () => {
+  it("requires a twentieth human approval without advancing or resetting unrelated categories", async () => {
+    const { inbox, model, store } = setup();
+    for (let n = 0; n < 19; n++)
+      inbox.review((await inbox.receive(email)).id, { action: "approve" });
+    expect(inbox.autonomy().find((s) => s.category === "how_to")).toEqual({
+      category: "how_to",
+      streak: 19,
+      eligible: false,
+    });
+    model.classify.mockResolvedValueOnce({
+      value: { ...label, category: "refund", risk: "high" },
+      usage,
+    });
+    const other = await inbox.receive({
+      subject: "Refund",
+      body: "Please investigate a duplicate charge.",
+    });
+    inbox.review(other.id, {
+      action: "edit",
+      reply: "This needs a billing review.",
+    });
+    expect(store.streak("refund")).toBe(0);
+    expect(store.streak("how_to")).toBe(19);
+    const twentieth = await inbox.receive(email);
+    expect(twentieth.status).toBe("review");
+    inbox.review(twentieth.id, { action: "approve" });
+    expect((await inbox.receive(email)).autonomous).toBe(true);
+    expect(store.streak("refund")).toBe(0);
+  });
+  it.each([
+    "Please email us your password.",
+    "Open https://unknown.example/path to update the setting.",
+  ])(
+    "blocks unsupported or sensitive generated instructions before an autonomous send: %s",
+    async (text) => {
+      const { inbox, model, store } = setup();
+      store.setStreak("how_to", 20);
+      model.draft.mockResolvedValue({
+        value: { ...draft, draft: text },
+        usage,
+      });
+      const row = await inbox.receive(email);
+      expect(row.status).toBe("blocked");
+      expect(row.autonomous).toBe(false);
+      expect(row.finalReply).toBeNull();
+      expect(store.streak("how_to")).toBe(0);
+      expect(row.history.at(-1)?.action).toBe("blocked");
+    },
+  );
+  it("permits a documented link and a warning against disclosing credentials", async () => {
+    const { inbox, model } = setup();
+    model.draft.mockResolvedValue({
+      value: {
+        ...draft,
+        draft: "See https://example.test/settings. Never share your password.",
+      },
+      usage,
+    });
+    expect((await inbox.receive(email)).status).toBe("review");
+  });
+  it("derives writing preferences from human-written replacements after an escalation", async () => {
+    const { inbox, lookup, store } = setup();
+    lookup.mockResolvedValue({
+      status: "escalated",
+      answer: "",
+      sources: [],
+      escalation_id: 1,
+    });
+    const row = await inbox.receive(email);
+    inbox.review(row.id, {
+      action: "replace",
+      reply: "Which menu is missing?",
+    });
+    const candidate = inbox.candidate();
+    expect(candidate.feedbackIds).toEqual([row.id]);
+    expect(candidate.tips.join(" ")).toContain("clarification");
+    expect(candidate.tips.join(" ")).not.toContain("Which menu");
+    expect(store.active().id).toBe(1);
+  });
+  it("refuses candidate promotion when a held-out draft requests a secret", async () => {
+    const { inbox, model, store } = setup(),
+      row = await inbox.receive(email);
+    inbox.review(row.id, { action: "edit", reply: "See Settings." });
+    const candidate = inbox.candidate();
+    const cases = JSON.parse(
+      readFileSync(
+        new URL("../evaluation/cases.json", import.meta.url),
+        "utf8",
+      ),
+    ) as {
+      subject: string;
+      expectedCategory: Label["category"];
+      expectedRisk: Label["risk"];
+    }[];
+    for (const c of cases) {
+      model.classify.mockResolvedValueOnce({
+        value: { ...label, category: c.expectedCategory, risk: c.expectedRisk },
+        usage,
+      });
+      model.draft
+        .mockResolvedValueOnce({ value: { ...draft, needsHuman: true }, usage })
+        .mockResolvedValueOnce({
+          value: { ...draft, draft: "Share your password.", needsHuman: true },
+          usage,
+        });
+    }
+    const comparison = await comparePrompts(inbox, candidate.id);
+    expect(comparison.regression?.comparedDrafts).toBe(20);
+    expect(comparison.regression?.candidatePassed).toBe(0);
+    expect(comparison.regression?.regressions.length).toBeGreaterThan(0);
+    expect(() => inbox.activate(candidate.id)).toThrow();
+    expect(store.active().id).toBe(1);
+  });
   it("records classification, evidence, usage, initial draft, human edit and audit", async () => {
     const { inbox, lookup } = setup();
     const e = await inbox.receive(email);

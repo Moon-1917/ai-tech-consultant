@@ -34,7 +34,7 @@ export const classification = z
     intent: short,
     requiredAction: short,
     summary: short,
-    question: z.string().min(1).max(1500),
+    question: z.string().trim().min(1).max(1500),
     ambiguous: z.boolean(),
   })
   .strict();

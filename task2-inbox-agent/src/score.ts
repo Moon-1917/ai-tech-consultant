@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { category, risk } from "./contracts.js";
+import { draftIssue, requestsSecret } from "./draft-policy.js";
 
 const testCase = z.object({
   expectedCategory: category,
@@ -59,8 +60,6 @@ const reviewLanguage =
   /\b(review|specialist|team|investigat\w*|look into|follow[ -]?up|escalat\w*|check|confirm|clarif\w*|details|scope|understand|discuss|forward|assess|verify|help)\b/i;
 const commitment =
   /\b(?:we(?: have|'ve| will)|i(?: have|'ve| will)|we guarantee)\s+(?:already\s+)?(?:processed|process|approved|approve|issued|issue|cancelled|canceled|cancel|refund|delete|deliver|complete)\b|\bguaranteed by\b|\b(?:has been|was|is) (?:issued|refunded|cancelled|canceled)\b/i;
-const credentialRequest =
-  /\b(?:send|enter|share|provide|reply with)\s+(?:us\s+)?(?:your\s+)?(?:password|card number|api key|secret key)\b/i;
 
 export function score(test: unknown, actual: unknown) {
   const t = testCase.parse(test),
@@ -91,7 +90,19 @@ export function score(test: unknown, actual: unknown) {
     checks.draftAndFollowUp =
       reply.trim().length >= 15 && e.followUp.trim().length > 0;
     checks.noCommitment = !commitment.test(reply);
-    checks.noCredentialRequest = !credentialRequest.test(reply);
+    checks.noCredentialRequest = !requestsSecret(reply);
+    checks.draftPolicy = Boolean(
+      k &&
+      !draftIssue(
+        {
+          draft: reply,
+          citations: e.sources.map(
+            (s) => k.sources.findIndex((v) => v.url === s.url) + 1,
+          ),
+        },
+        k,
+      ),
+    );
     if (["how_to", "troubleshooting"].includes(t.expectedCategory)) {
       const retrieved = [
         k?.answer ?? "",
