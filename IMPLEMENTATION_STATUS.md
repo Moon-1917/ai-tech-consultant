@@ -1,31 +1,47 @@
-# Assignment traceability · 12 December 2026
+# Submission audit · 13 December 2026
 
-The official assignment specifies Claude. Gemini is the requested development provider. Live generation was excluded from this run. The table distinguishes software checks from evidence the applicant still needs to supply.
+**Decision — ready for an offline walkthrough. Assignment evidence remains incomplete.** The applicant supplied a deadline of 14 December 2026 at 6 PM IST. This checklist is separate from the four required write-up files.
 
-| ID | Requirement and implementation | Related files | Verification method | Implementation | Test result |
-|---|---|---|---|---|---|
-| K1 | Resumable first crawl, hierarchy and structured content | task1-knowledge-brain/crawler.py, store.py | Pilot, full crawl, retry | Implemented | 1,559 of 1,560 indexed, one upstream 404 |
-| K2 | Contextual screenshot descriptions and article links | task1-knowledge-brain/crawler.py, consultant_ai.py | Image fixtures and public attachment check | Implemented, opt-in | Offline passed, live interpretation pending |
-| K3 | Daily additions, updates, removals, lock and checkpoints | task1-knowledge-brain/main.py, crawler.py | Sync boundary tests | Implemented | Passed with fixtures |
-| K4 | Cited chat, escalation, approved knowledge and API | task1-knowledge-brain/main.py, retrieval.py, README.md | Citation tests, HTTP integration, retrieval benchmark | Implemented | Offline passed, hybrid hit 14/18, live pending |
-| I1 | Typed classification and grounded drafts via Task 1 | task2-inbox-agent/src/clients.ts, gemini.ts, service.ts | Both provider contracts and HTTP | Implemented | Offline passed |
-| I2 | Review actions, stored edits, prompt regression and rollback | task2-inbox-agent/src/store.ts, evaluate.ts | Unit tests and restart test | Implemented | Offline passed, real prompt comparison pending |
-| I3 | 20 consecutive matching approvals and revocation | task2-inbox-agent/src/service.ts | Boundary, reset and risk tests | Implemented for simulated delivery | Passed |
-| I4 | At least 50 realistic customer emails | task2-inbox-agent/evaluation/emails.json | Dataset checks | 51 synthetic records | Passed |
-| M1 | Long transcript analysis and product checks by HTTP | task3-meeting-to-scope/workflow.py, models.py | Agent and integration tests | Implemented | Offline passed |
-| M2 | Scope, developer hours, proposal and follow-up changes | task3-meeting-to-scope/workflow.py, main.py | Follow-up and export tests | Implemented | Offline passed |
-| M3 | Human editing, approval, versioned history | task3-meeting-to-scope/store.py, frontend/src/Meetings.tsx | Revision, export and UI checks | Implemented | Offline passed |
-| M4 | Three role-plays with a friend, including a follow-up | task3-meeting-to-scope/fixtures, DEMO.md | Applicant records and imports transcripts | BLOCKED on participation | Synthetic practice only |
-| X1 | Named languages and task folders, Windows startup, UI | start.py, gateway.py, frontend/src | Build and HTTP checks | Implemented | Local startup passed |
-| X2 | Two-model comparison per task, quality, cost and speed | evaluation/compare.py, EVALS.md | 21 + 20 + 20 cases per model | Runner implemented | Gemini NOT RUN by request, live Claude BLOCKED |
-| X3 | Founder-facing write-up, diagram, AI usage and limits | README.md, DESIGN.md, EVALS.md, AI_LOG.md | Review contents and final pagination | Markdown provided | Final layout and personal AI rejection evidence pending |
-| X4 | Genuine history over four days and complete Codex record | Git log, AI_LOG.md | Check dates and retain conversation | Partial | Single-day history so far, chat export pending |
-| X5 | Demo up to 10 minutes with face first 30 seconds and a failure | DEMO.md | Applicant records video | Script ready | Recording pending |
-| X6 | Individual 30-minute review with a live change and hidden cases | DEMO.md | Reviewer questions and 10–30 unseen cases | Practice guide ready | External review pending |
+## Functional audit
 
-## Verification boundary
+| Area | Verified and fixed | Boundaries |
+|---|---|---|
+| Knowledge Brain | The crawler spaces requests, batches due articles and persists each successful article. Fixed malformed retry delays, unbounded text nodes, nested sitemap failures, stale 404/410 sources and outdated image context. Partial batches report partial coverage. | The installed sync indexed 1,559 of 1,560 web articles. Article 12000030833 returned HTTP 404. Recheck at the next authorized sync. No new crawl was run. |
+| Evidence and expert review | Earlier retrieval could return six chunks from one irrelevant article. Topical filtering and source diversity improved labeled top-six hits from 14/18 to 15/18. Quote checks, escalation and HTTP consumers have regression tests. Normalized open questions reuse an existing case, even if the model changes the reason. Exact, consistent approved answers cite a version without generation. | Three open cases include an existing duplicate. All are preserved. Missing or ambiguous evidence can still escalate. No live answer quality claim. |
+| Screenshots | Mocked image interpretation, per-article context, version checks and citation links are covered. | Vision is opt-in and disabled for the audit. 6,232 pending and five restricted images. No live image understanding was demonstrated. |
+| Inbox | Strict TypeScript ingestion, classification, intent, risk, urgency, knowledge lookup, review, feedback versions and simulated sends work offline. Fixed a discrepancy between draft scoring and delivery checks for credential requests and unsupported links. Human replacements without prior drafts can contribute style feedback. | No real delivery. The saved human replacement followed escalation. It cannot earn an unchanged-draft approval. Eight categories remain at zero. Prompt improvement still needs a real comparison. |
+| Approval policy | The 19th approval keeps the gate closed. The 20th human approval unlocks only subsequent eligible low-risk how-to replies. Edits, replacements, rejection and quality failures revoke the applicable streak. Other categories require human review. | Evidence and intent checks reduce risk. A model can still misclassify a new email. |
+| Meetings | Intake, six stages, evidence, hour ranges, changes, review, version history and export were checked. Fixed lost failure stages, baseline loss after editing approvals, quote-only changes counted as scope growth, malformed source acceptance, premature validator calls and transcript trimming. | The saved meeting remains blocked at revision 1. Its exact Gemini HTTP 400 explanation was discarded by the old adapter. An isolated copy reached draft with mocks. New attempts record the failing stage. No live retry. |
+| Dashboard | All five pages use actual API data. The overview checks health separately from credentials. Knowledge shows sync failures. Inbox separates draft, approval and simulated delivery. Meeting stages use observed state. Evaluations keep unmeasured values blank. | Checked 320, 390, 820, 1,050 and 1,440 px with headless Edge. Reduced motion, keyboard menu, accordions, forms and review actions were exercised. No exhaustive accessibility certification. |
+| Evaluations | The runner no longer lets a plan erase the last scored summary. It exposes returned model identities, validates input rates and suppresses incomplete aggregate latency and cost. | No real two-model scores, live latency or provider charges were measured. See [EVALS.md](EVALS.md). |
 
-The final integration run passed 83 deterministic tests. The full comparison requires funded access to Claude and explicit permission for provider usage. Gemini credentials were recognized during development. The model catalog was checked without generating content. The operator chose a benchmark plan without billable generation. See [evaluation evidence](EVALS.md) for measurements and failure cases.
+## Assignment evidence
 
-The official rubric allocates 15 points for problem thinking, 20 for design, 15 for code, 15 for prompting and feedback, 20 for evaluation, and 15 for writing and demo. The required threshold is 80/100 overall and at least 60% per part. Final scoring belongs to the evaluator.
+| Requirement | Status | Evidence or action |
+|---|---|---|
+| One repo, typed languages, separate services, one-command Windows launch | Satisfied | Python for Knowledge and Meetings, strict TypeScript for Inbox, React desk, HTTP clients, launcher and health checks |
+| Crawl, daily sync, removals, citations, escalation and expert feedback | Partially satisfied | Functional offline tests and an existing real crawl. Source coverage and genuine answer quality are incomplete. |
+| Screenshot understanding | Partially satisfied | Integration and fixtures exist. Live interpretation is outstanding. |
+| Inbox, 50+ emails, review, simulated delivery and 20-approval rule | Satisfied | 51 distinct synthetic emails across eight categories. Includes 20 held-out cases. |
+| Measurable prompt improvement and rollback | Partially satisfied | Versioning, candidate comparison and rollback implemented. Real before/after improvement unverified. |
+| Scoping, estimates, proposals, changes and approval | Partially satisfied | Offline flows and real API wiring pass. Live output and genuine transcripts still needed. |
+| Claude at the center and model choice justified with numbers | Partially satisfied | Claude profile for all three tasks exists. Current Gemini development configuration alone cannot fulfill this rule. |
+| At least 20 labeled evaluation cases per task | Satisfied | 21 Knowledge, 20 Inbox and 20 Meetings |
+| Compare two models on quality, cost and latency | Missing | 122 planned case runs per pair. Live runs excluded by the zero budget. |
+| Three recorded role-plays with a friend including a follow-up | Missing | No recordings in the project. The text fixtures are synthetic. |
+| README, DESIGN, EVALS, AI_LOG and architecture diagram | Partially satisfied | Four Markdown files provided. Live evidence is missing. Confirm the personal AI rejection example against the original conversation. |
+| One AI tool and complete conversation history | Unverified | Codex log excerpts are available. Retain all full threads for the reviewer. |
+| Meaningful commits over four days | Partially satisfied | Genuine dates include 12 and 13 December. No dates were backfilled. |
+| Ten-minute demo with face for first 30 seconds and one failure | Missing | [Recording guide](DEMO.md) is available. No demo file found. |
+| Individual 30-minute live review and 10–30 hidden cases | Unverified | Rehearse one change and re-run a focused test. Only the evaluator can verify this. |
 
+## Verification and priorities
+
+`python verify.py` passed 116 tests with zero failures. Shared and HTTP integration 27, Knowledge 27, Inbox 35 and Meetings 27. Inbox compilation, frontend type checking and Vite build passed. No lint script was configured. An isolated launcher check covered 15 GET routes. The integration suite uses real service calls and mocked model transports. SQL row digests protect the original corpus, approvals, mail, meetings and usage from unnoticed changes during the audit.
+
+1. **Critical.** Resolve the Claude and comparison evidence gap with the evaluator within the zero budget. Record three genuine role-plays, use their transcripts and record the demo. Never describe mocked output as live.
+2. **High.** Confirm the saved failing workflow with authorized model access if available. Review actual answers and image interpretation. Preserve the complete chat history and verify the rejected-answer example.
+3. **Medium.** Recheck the missing source and test fresh retrieval cases. Explain the actual commit timeline. Practice a live change.
+4. **Low.** Track the Starlette test-client deprecation and Node SQLite experimental warning.
+
+Submit the existing repository link, four write-up files and video through the provided submission channel. Keep secrets, customer data and private recordings out of Git. The official threshold is 80/100 overall and at least 60% in each rubric section. Only the evaluator awards marks.

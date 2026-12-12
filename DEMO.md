@@ -2,12 +2,12 @@
 
 ## Before recording
 
-Use three genuine role-play meetings with a friend. Record and transcribe each with their permission. Use the same project for the first meeting and its follow-up. Keep private recordings and customer information outside Git. The three committed text fixtures are synthetic practice inputs. Retain the complete Codex conversation. Only record live model success after successfully running the real provider on the demonstration inputs.
+Use three genuine role-play meetings with a friend. Record and transcribe each with their permission. Use the same project for the first meeting and its follow-up. Keep private recordings and customer information outside Git. The three committed text fixtures are synthetic practice inputs. Retain the complete Codex conversation. With a zero budget, use saved records, the exact approved question and offline tests. Label simulated workflows and show the genuine blocked meeting. Skip model-dependent steps below until authorized. Record live success only when it actually occurs.
 
 | Time | Action on screen |
 |---|---|
 | 0:00–0:30 | Face on camera. Explain the cost of answering the same product question twice and missing a change during estimation. |
-| 0:30–2:15 | Open Knowledge → Sources. Show a completed sync, an indexed article and one failure. Ask a real product question, follow its article link and compare what the source says. |
+| 0:30–2:15 | Open Knowledge → Sources. Show the recorded partial sync, indexed article count and source 404. Ask a real product question, follow its article link and compare what the source says. |
 | 2:15–3:10 | Ask about an undocumented customer-specific agreement. Open the expert queue. Show draft versus approved knowledge and its version. |
 | 3:10–5:05 | Import a synthetic customer email. Inspect its category, evidence and draft. Edit the text, approve a simulated send and show the audit trail and streak. Open feedback versions to explain the regression gate. |
 | 5:05–7:35 | Import a genuine transcript. Inspect requirements, product capabilities, estimate ranges and proposal. Show that a draft proposal cannot be exported. Submit and approve it. |

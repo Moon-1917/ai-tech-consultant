@@ -21,6 +21,12 @@ flowchart LR
     K & I & M --> P[Gemini development or Claude assignment mode]
 ```
 
+## Why these boundaries
+
+A browser session can end mid-meeting. Intake and review therefore save to disk independently of model generation. A failed provider request must leave a transcript that can be retried, a draft that can be inspected or a question that can be answered by an expert. Each service owns its own SQLite transactions. The gateway forwards requests without copying business logic. Its overview checks actual API health. It reports credential configuration separately because a healthy server cannot prove provider access.
+
+The assignment profile selects Claude for classification, evidence synthesis, visual interpretation and the meeting agents. Haiku is the initial candidate for routine extraction. Sonnet is the comparison candidate for ambiguous requirements and multi-step reasoning. These are hypotheses pending measurements. A single provider switch covers the whole application. Gemini enabled development while Claude credits were unavailable. There is no silent provider fallback.
+
 ## Keeping evidence current
 
 The default corpus is the Brilliant Directories Solution Center. The crawler reads the sitemap, follows permitted nested sitemap entries and deduplicates article URLs. It restricts hosts and redirects, observes robots rules, caps payloads and spaces request starts. Each article commits separately. A file lock prevents a manual sync and a scheduled sync from fetching the same corpus concurrently. A restart can use the manifest to pick up unfinished work. A failed or empty sitemap fetch preserves the last usable inventory.
@@ -31,13 +37,15 @@ SQLite stores articles, chunks, images, synchronization attempts and approved ex
 
 A query retrieves up to six pieces of evidence. A model returns individual claims with chunk IDs and verbatim supporting quotes. The service checks that each quote occurs in the specified chunk and that the chunk is still active after generation. The server constructs article links from its own data. A quote can occur in a passage while a model misinterprets it. A reviewer should inspect the linked passage before relying on a consequential claim. Insufficient evidence creates an expert question. An expert can save an answer, approve a version and make it retrievable through an immutable local citation.
 
+The hybrid ranker suppresses filler-only matches and selects distinct articles before filling remaining slots. Repeated questions reuse an open case or draft after whitespace and case normalization. A transaction protects the lookup and insert. Previous duplicate cases remain available for audit. An exact question with unambiguous, active human approval returns the approved wording and version link without a generation call. New evidence still needs review when the question changes.
+
 ## A human-controlled inbox
 
 The inbox accepts a subject, body and optional idempotency ID. Its structured classifier produces intent, category, urgency, risk and a knowledge question. The typed HTTP client calls the same query endpoint used by the knowledge screen. A missing fact opens an escalation. A service error preserves the email for retry. The drafting step sees the retrieved answer, a bounded list of sources and the active style guidance. Citation indices have to point into the supplied list. The operator sees the original email alongside the draft and sources.
 
 Each review records its action, original wording and final reply. Only a grounded, unambiguous, low-risk how-to reply qualifies for autonomous handling. Twenty consecutive unchanged human sends in that category unlock the next eligible simulated send. The twentieth approval itself is a human action. A correction, escalation, rejection or relevant quality failure resets the streak. Historical prompt and model identities prevent approvals earned under an earlier configuration from silently transferring. Delivery is local to the simulated mailbox.
 
-Repeated approved edits can suggest a versioned style change. The candidate can shorten a reply, use numbered steps or ask for clarification. Candidate and baseline run against the same held-out cases and evidence before activation. A rollback restores the parent version and clears eligibility. An operator can teach a new product fact through the separate expert workflow, where it acquires a source and version. Production email delivery would also require account authentication, a delivery receipt and reconciliation after a timeout.
+Approved edits and replacements can suggest a versioned style change. The candidate can shorten a reply, use numbered steps or ask for clarification. Candidate and baseline run against the same held-out cases and evidence before activation. A rollback restores the parent version and clears eligibility. Operators teach product facts through expert approval. Draft checks reject unsupported links, requests for credentials and potential unauthorized commitments. These text checks cannot guarantee that a reply is correct. Real sending was omitted because it needs mailbox authentication, delivery receipts and reconciliation after a timeout.
 
 ## Turning a conversation into a reviewable scope
 
@@ -47,9 +55,11 @@ For each requirement the service asks the Knowledge Brain whether an existing fe
 
 The review API carries a revision number. A stale approval returns a conflict. Approval unlocks the proposal download. Editing the approved version creates a new draft and closes that gate. Scope, estimates, proposal and history remain separately inspectable. The initial version, change history and export rules let a reviewer answer two different questions: what the client asked for and what the business agreed to deliver.
 
+Processing records six stages. A failed retry keeps the last known stage and a sanitized diagnostic. Older meetings can have no stage, so the timeline shows the uncertainty. A lease prevents an abandoned worker from overwriting a newer retry. An approved revision stays available as the commercial baseline even after later edits return that meeting to draft.
+
 ## Providers, operation and boundaries
 
-Gemini is the development default at the operator's request. The two Python services share a typed adapter. The inbox implements the equivalent contract in TypeScript. Gemini receives a response schema and the services validate returned JSON locally. Claude uses a required response tool and validates its arguments. Both paths support model selection, bounded retries and usage accounting. Only the server reads credentials. Configured per-million-token rates enable an estimate when the required usage counts exist. Access to a model catalog proves the credential can list models. A live workflow comparison is still needed to justify a model selection.
+The Python services share a typed adapter. The inbox implements the same contract in TypeScript. Claude uses a required response tool and validates its arguments. Gemini receives a JSON response schema. Its estimate request omits numeric and array bounds to reduce schema complexity. Local validation retains them. The previous Gemini HTTP 400 lost its provider detail, so the exact cause remains unknown. Both paths support bounded retries and usage accounting. Only servers read credentials. Configured per-million-token rates enable cost estimates when token counts exist.
 
 The one-command launcher installs the Python environment and locked Node dependency trees, builds the TypeScript applications and starts loopback services. Knowledge and meeting API documentation is generated at ports 8001 and 8003 under `/docs`. The inbox contract lives in its task README. The browser gateway proxies all three services under its own origin. All three databases are independent, so a failed email draft can be retried without rewinding a knowledge sync or a proposal approval.
 

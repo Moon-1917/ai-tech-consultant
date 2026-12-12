@@ -1,16 +1,19 @@
 # Codex development log
 
-The following excerpts come from the user's actual Codex instructions during this project. They are chronological excerpts, including separate instructions within the same message. The complete conversation supplies the surrounding context.
+These five excerpts come from the project's actual Codex conversation. The full threads provide the context for review.
 
-| Prompt excerpt | Effect on development |
+| Prompt excerpt | How it changed the work |
 |---|---|
-| “First, confirm repository access and inspect the existing files.” | Checked the connected repository and its empty branch inventory before creating anything. |
-| “Verify whether you have permission to create files, commit changes, and push to my connected GitHub repository.” | Checked the connected account's permissions separately from performing a write. |
-| “Write deterministic tests with mocked API responses.” | Added test-only model fixtures and checked returned structures, citations, review rules and error handling offline. |
-| “Do not stop the entire development process merely because an API key is missing.” | Built ingestion, persistence, approvals, the dashboard and the evaluation harness while Claude evaluations were blocked. |
-| “Preserve Claude integration as an optional provider because the assignment requires it.” | Retained the Anthropic paths when Gemini became the development default. |
+| “Write deterministic tests with mocked API responses.” | Replaced provider transports during tests. Kept the HTTP services, validation and databases real. |
+| “Preserve Claude integration as an optional provider because the assignment requires it.” | Kept the Claude tool workflow and added an explicit Gemini development profile. The assignment still requires Claude. |
+| “Preserve all existing uncommitted changes.” | Compared the checkout with GitHub and verified the pushed commits against remote main. |
+| “Identify the actual provider error rather than guessing.” | Traced the meeting failure through the gateway. Separated the observed HTTP 400 from a possible schema limit. |
+| “Keep verification offline and use non-generation checks only” | Ran the saved meeting on an isolated copy with mocked responses. Checked the original rows afterward. |
 
-**A correction that changed the work.** The user reported that `python start.py` failed because the GitHub checkout lacked the launcher. The local working copy already contained a launcher and UI, but the remote branch contained only earlier milestones. That report changed the acceptance check to include a fresh checkout from GitHub, one-command startup and the local dashboard. The user also chose preparation of the benchmark without billable generation. Mocked outputs remain confined to tests.
+## A rejected answer and its correction
 
-**Applicant evidence.** Preserve the full Codex conversation for the reviewer. Add any personal rejection of a specific AI suggestion in your own words if the evaluator requires it. The launcher correction above records what actually occurred.
+The earlier Codex-generated adapter returned “Gemini request failed (provider HTTP 400). Check the model, API key and request configuration.” The applicant reported that answer and requested a specific diagnosis. The message discarded the provider detail and suggested checking credentials without evidence of an authentication failure. Two previous stages had already succeeded.
 
+The correction in commit `faf53da` classifies the error, retains the model, task and safe field names, and excludes raw provider text. Regression tests cover a schema rejection, a credential error and retrying the saved record. New failed attempts also retain the last reported processing stage. The old response body cannot be recovered. No live retry was used to claim a successful fix.
+
+Keep the complete Codex conversation available for the reviewer. This example documents a rejected application diagnostic. A separate applicant rejection of a specific chat answer has not been verified.

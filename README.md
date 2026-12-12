@@ -14,7 +14,9 @@ Open [the dashboard](http://127.0.0.1:5173) once startup completes. Keep the con
 
 ## Configure the provider
 
-Use existing environment variables or a private root `.env` based on [.env.example](.env.example). Existing process variables take priority. Gemini development mode uses `LLM_PROVIDER=gemini` and `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Optional Claude mode uses `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`. Model requests may incur provider charges. Screenshot processing is opt-in through `KNOWLEDGE_VISION=1`.
+Use a private root `.env` based on [.env.example](.env.example). Process variables take priority. The **assignment requires Claude** across all three services. Set `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`. The current development profile uses `LLM_PROVIDER=gemini` with `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Clear incompatible model overrides when switching. Live Claude comparisons remain outstanding.
+
+For an offline demonstration, leave provider keys unset and set `KNOWLEDGE_DAILY_SYNC=0` and `KNOWLEDGE_VISION=0`. View saved work, import transcripts and review expert answers. Generating new answers, drafts, scopes and image descriptions can incur charges. The desk is for one local operator.
 
 Under **Knowledge → Sources**, start a 10-article batch or select the full sitemap. The local database is created per checkout. While running, the scheduler checks for a new UTC day and performs the daily sync. Set `KNOWLEDGE_DAILY_SYNC=0` for manual control. Open **Inbox** for draft review and **Meetings** to import a transcript. Reuse the project name for follow-ups.
 
