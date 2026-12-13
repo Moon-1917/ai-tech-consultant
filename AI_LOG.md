@@ -1,6 +1,6 @@
 # Codex development log
 
-These five excerpts come from the project's actual Codex conversation. The full threads provide the context for review.
+These five excerpts come from the actual Codex conversation. The full threads provide review context.
 
 | Prompt excerpt | How it changed the work |
 |---|---|
@@ -16,4 +16,8 @@ The earlier Codex-generated adapter returned “Gemini request failed (provider 
 
 The correction in commit `faf53da` classifies the error, retains the model, task and safe field names, and excludes raw provider text. Regression tests cover a schema rejection, a credential error and retrying the saved record. New failed attempts also retain the last reported processing stage. The old response body cannot be recovered. No live retry was used to claim a successful fix.
 
-Keep the complete Codex conversation available for the reviewer. This example documents a rejected application diagnostic. A separate applicant rejection of a specific chat answer has not been verified.
+## Offline verification
+
+The operator approved one local vision model and five public screenshots. SmolVLM supplied short captions. Windows OCR read individual labels and misread a 30-day interval as 50 days. The reviewed index excludes that value. The dashboard identifies offline evidence explicitly. No paid generation or live provider comparison was performed.
+
+Keep the complete Codex conversation available for the reviewer. The example above documents a rejected application diagnostic. A separate applicant rejection of a specific chat answer has not been verified.

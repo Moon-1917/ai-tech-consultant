@@ -4,20 +4,26 @@
 
 Two questions guide this evaluation. Can the system find the right product evidence? Can it preserve the operator's decisions when a model, a service or a reviewer makes a mistake? The first test uses public articles. The second uses deterministic responses, real application logic, HTTP and temporary SQLite databases. Live comparison of generated answers is a separate step.
 
-The installed snapshot contains 1,559 indexed web articles from 1,560 sitemap URLs. There are 9,549 active chunks including expert material. The last run was partial because article 12000030833 returned HTTP 404. The 6,232 pending images have no completed model interpretation. Five others are restricted. No screenshot generation or live crawl was performed for this audit.
+The installed snapshot has 1,559 indexed web articles and 9,549 active chunks including expert material. The slug and numeric links for article 12000030833 both returned HTTP 404. No full recrawl was run. Of 6,237 image references, 6,227 remain pending, five are restricted and five have reviewed local descriptions.
 
 ### Retrieval from the actual help center
 
-The same 18 questions with a known article ID were used for each method on a local copy. A hit requires the labeled article among the first six chunks. Reciprocal rank awards one point for first place, half for second, and zero for a miss. MRR is their mean. Building the current index took 8.10 seconds. The table measures subsequent searches.
+Each method searched the same 18 questions with known article IDs. A hit requires the labeled article among the first six results. MRR averages reciprocal first-hit rank, counting misses as zero. Index construction took 2.71 seconds on this run.
 
 | Ranking method | Source in first six | MRR | Median warm search |
 |---|---:|---:|---:|
-| TF–IDF | 14/18 | 0.630 | 31.9 ms |
-| Truncated SVD | 11/18 | 0.419 | 33.4 ms |
-| Previous hybrid | 14/18 | 0.722 | 35.8 ms |
-| Revised hybrid | 15/18 | 0.733 | 44.5 ms |
+| TF–IDF | 14/18 | 0.630 | 10.8 ms |
+| Truncated SVD | 11/18 | 0.419 | 10.2 ms |
+| Prior hybrid with diverse sources | 15/18 | 0.733 | 44.5 ms |
+| Current hybrid | 15/18 | 0.733 | 13.8 ms |
 
-The revised ranker favors distinct sources and filters weak topical matches. It found one more target and took longer. It missed KB-10, KB-13 and KB-16. These cases informed tuning, so the table measures in-sample retrieval. A source hit says nothing about answer accuracy or visual understanding. Label alternate sources and a fresh set of questions before drawing broader conclusions.
+The three misses remain KB-10, KB-13 and KB-16. Earlier timings came from a separate run. Latency differences cannot be attributed to ranking alone. These questions informed tuning and measure retrieval only.
+
+### Direct answers and screenshot checks
+
+Of ten requested questions, seven received direct extracts and one received partial examples. Permissions and troubleshooting needed clarification. Two additional unsupported requests reached expert review. The three membership roles returned distinct procedures. The [offline probe](task1-knowledge-brain/evaluation/offline_answers.py) records passages, answers and citations using an isolated SQLite copy.
+
+SmolVLM Q8 and Windows OCR processed five public screenshots in 5.2–25.1 seconds each on CPU. All five yielded reviewed labels. “Generate Logo with AI” appeared in the dashboard screenshot and was absent from its article text. Small OCR errors required review. These results do not measure general vision accuracy.
 
 With the default local data directory populated, reproduce this measurement from the repository root in PowerShell.
 
@@ -27,7 +33,7 @@ With the default local data directory populated, reproduce this measurement from
 
 ### Deterministic tests
 
-The December 13 offline run passed 116 tests, with 27 shared provider, evaluator and HTTP integration tests, 27 Knowledge tests, 35 Inbox tests and 27 Meeting tests. Both TypeScript builds passed. Run `python start.py --setup-only` followed by `python verify.py`. Verification removes provider credentials from child processes and rebuilds the inbox before integration tests. Starlette reports a test-client deprecation. Node 24 marks SQLite experimental.
+The December 13 offline run passed 178 tests with zero failures. Shared and HTTP integration accounted for 27, Knowledge 87, Inbox 37 and Meetings 27. Both TypeScript builds passed. Run `python start.py --setup-only` followed by `python verify.py`. Verification strips provider keys and rebuilds the inbox. Starlette warns about the test client and Node marks SQLite experimental.
 
 The integration test starts the three services on loopback ports with temporary databases. A question first becomes an escalation. An expert approves an answer. The inbox and meeting services then receive the same citation over the Knowledge API. The test edits a draft, restarts the inbox and checks that the final reply survived. It also checks that a duplicate send fails and that a proposal download requires review and approval. The model transports in this test are fixtures.
 
@@ -35,7 +41,7 @@ Other tests exercise invalid JSON, missing credentials, invalid source reference
 
 ## Model benchmark plan
 
-| Suite | Cases per configuration | Automatic checks | Human review |
+| Suite | Cases per model | Automatic checks | Human review |
 |---|---:|---|---|
 | [Knowledge](task1-knowledge-brain/evaluation/cases.json) | 21 | Expected article, key concepts, missing-evidence escalation, screenshot reference | Read the cited passage and check each claim against it |
 | [Inbox](task2-inbox-agent/evaluation/cases.json) | 20 | Category, risk, source IDs, review gate, unsupported commitments | Check whether the draft solves the request in a professional tone |
@@ -74,4 +80,3 @@ For an authorized live run, add `--live` to the chosen provider command. Use `--
 Supply `--rates path-to-rates.json` to estimate prices. The file maps model IDs to pairs of current input and output USD per million tokens. The runner keeps missing prices unknown. Compare rate cards against provider billing if a model is redirected or uses a nonstandard pricing tier. Check the provider's current [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing) and [Claude pricing](https://platform.claude.com/docs/en/about-claude/pricing).
 
 Each model and task summary reports the fraction passing among scored cases and the number of cases scored. Latency sums HTTP POST times, excluding evaluator lookups and grading. Median time requires timing for every scored case. Cost averages require complete pricing across scored cases. An inbox escalation can be safe while leaving draft quality unscored. The report records that gap as blocked. Inspect the actual outputs, failure reasons and reviewer ratings before selecting a model. Live model selection remains open.
-

@@ -16,11 +16,12 @@ Open [the dashboard](http://127.0.0.1:5173) once startup completes. Keep the con
 
 Use a private root `.env` based on [.env.example](.env.example). Process variables take priority. The **assignment requires Claude** across all three services. Set `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`. The current development profile uses `LLM_PROVIDER=gemini` with `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Clear incompatible model overrides when switching. Live Claude comparisons remain outstanding.
 
-For an offline demonstration, leave provider keys unset and set `KNOWLEDGE_DAILY_SYNC=0` and `KNOWLEDGE_VISION=0`. View saved work, import transcripts and review expert answers. Generating new answers, drafts, scopes and image descriptions can incur charges. The desk is for one local operator.
+**Knowledge → Ask** defaults to offline evidence. On an indexed copy, try “How do I change my membership plan?” and choose a role, or ask “Which buttons are visible in the admin dashboard screenshot?” after the [five-image pilot](task1-knowledge-brain/README.md). The screen identifies extracted text, reviewed screenshots and approved guidance separately.
+
+For an offline walkthrough set `KNOWLEDGE_DAILY_SYNC=0`, `KNOWLEDGE_VISION=0` and leave provider keys unset. Model-backed answers, drafts, scopes and cloud image processing can incur charges. The desk is for one local operator.
 
 Under **Knowledge → Sources**, start a 10-article batch or select the full sitemap. The local database is created per checkout. While running, the scheduler checks for a new UTC day and performs the daily sync. Set `KNOWLEDGE_DAILY_SYNC=0` for manual control. Open **Inbox** for draft review and **Meetings** to import a transcript. Reuse the project name for follow-ups.
 
 ## Verify
 
 Run `python start.py --setup-only` to prepare dependencies without serving the UI. Run `python verify.py` for offline tests and a frontend build. See [API and architecture](DESIGN.md), [measurements and benchmark commands](EVALS.md), [Codex log](AI_LOG.md), [completion checklist](IMPLEMENTATION_STATUS.md) and [demo guide](DEMO.md).
-
