@@ -60,6 +60,16 @@ def initialize():
             case_id INTEGER REFERENCES escalations(id), version INTEGER, question TEXT,
             answer TEXT, approved_at TEXT, PRIMARY KEY(case_id,version));
         CREATE TABLE IF NOT EXISTS corpus(version INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS article_fetch(
+            url TEXT PRIMARY KEY REFERENCES articles(url), citation_url TEXT NOT NULL,
+            misses INTEGER NOT NULL DEFAULT 0, lastmod TEXT, checked TEXT);
+        CREATE TABLE IF NOT EXISTS visual_evidence(
+            article TEXT NOT NULL REFERENCES articles(url), url TEXT NOT NULL, article_id TEXT NOT NULL,
+            state TEXT NOT NULL, model TEXT NOT NULL, checked TEXT NOT NULL, hash TEXT,
+            context TEXT, details TEXT, error TEXT, elapsed_ms INTEGER,
+            PRIMARY KEY(article,url));
+        CREATE TABLE IF NOT EXISTS issue_diagnostics(
+            case_id INTEGER PRIMARY KEY REFERENCES escalations(id), code TEXT NOT NULL, checked TEXT NOT NULL);
         INSERT INTO corpus SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM corpus);
         """)
 

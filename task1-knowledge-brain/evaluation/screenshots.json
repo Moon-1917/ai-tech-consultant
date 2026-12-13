@@ -1,0 +1,121 @@
+[
+  {
+    "article": "https://support.brilliantdirectories.com/support/solutions/articles/12000048891-finance-membership-plans-sign-ups-upgrades",
+    "url": "https://s3.amazonaws.com/cdn.freshdesk.com/data/helpdesk/attachments/production/12187054283/original/cMaVnxrdQQ_Tj0-SUAI2njiLb2zd7TTeEw.png?1792465228",
+    "sha256": "3e57fd2fc87845d9ce069c05f4a2e8e7f3b092ef75e60a465fadac9bfd42901f",
+    "reviewed": {
+      "menus": [
+        "Sign Ups & Upgrades",
+        "Profile Page",
+        "Member's Dashboard",
+        "Search Visibility",
+        "Post Publishing"
+      ],
+      "fields": [
+        "Account Type",
+        "Sign Up Form",
+        "Preferred Payment Term",
+        "Monthly Price",
+        "Quarterly Price",
+        "Semi-Yearly Price",
+        "Yearly Price",
+        "Biennially Price",
+        "Triennially Price",
+        "Price to Purchase Leads"
+      ],
+      "settings": [
+        "Enable Free Trial Period (New Signups)",
+        "Number of Free Trial Days (New Signups)",
+        "Enable Free Trial Period (Plan Changes)",
+        "Number of Free Trial Days (Plan Changes)"
+      ]
+    },
+    "verified_caption": "Sign ups & upgrades."
+  },
+  {
+    "article": "https://support.brilliantdirectories.com/support/solutions/articles/12000049125-admin-dashboard-modules",
+    "url": "https://s3.amazonaws.com/cdn.freshdesk.com/data/helpdesk/attachments/production/12189009477/original/drRaMImhPmZzpoI4FEwl5NI-hj4FfJ4v1Q.png?1795714016",
+    "sha256": "db56451f327fcb1511cd3e4ef75aa9e3bf6e5e8870ae324e1a01b683cad6a3c8",
+    "reviewed": {
+      "menus": [
+        "Explore What You Can Do",
+        "Edit Homepage",
+        "View Members",
+        "Test Member Sign Up",
+        "Design & Layout",
+        "General Settings"
+      ],
+      "buttons": [
+        "Begin Setup Wizard",
+        "Generate Logo with AI"
+      ]
+    },
+    "verified_caption": "Page that shows a list of steps to complete a website."
+  },
+  {
+    "article": "https://support.brilliantdirectories.com/support/solutions/articles/12000048836-finance-membership-plans-overview",
+    "url": "https://s3.amazonaws.com/cdn.freshdesk.com/data/helpdesk/attachments/production/12060107605/original/6k7_1XE3o3WqiEVMiqEgIE7M8XKq9Ocxog.png?1574437353",
+    "sha256": "18de2c81972f0b4117d00023d1c532559b655f4c36c68e3c19ad8e792cc10a37",
+    "reviewed": {
+      "buttons": [
+        "Sign Up Page",
+        "Edit",
+        "Actions"
+      ],
+      "fields": [
+        "Plan Details",
+        "Members",
+        "Bronze Plan",
+        "Admin - Blog Author"
+      ]
+    },
+    "verified_caption": "Membership Plans."
+  },
+  {
+    "article": "https://support.brilliantdirectories.com/support/solutions/articles/12000044545-design-settings-main-design",
+    "url": "https://s3.amazonaws.com/cdn.freshdesk.com/data/helpdesk/attachments/production/12132555069/original/hQO1j0PBUdnRJC-DukrIJ4tUGrwivNk59g.png?1696970697",
+    "sha256": "aee3a0b89cb5507806f5b3719f5f86ab366b2c3a15fd61628282c0019689cc61",
+    "reviewed": {
+      "menus": [
+        "General",
+        "Homepage",
+        "Color Sets",
+        "Banner Ads",
+        "Main Design",
+        "Header Design"
+      ],
+      "buttons": [
+        "Live Design Tool",
+        "Save Changes",
+        "Restore Backup"
+      ],
+      "settings": [
+        "Body Font Family",
+        "Body Font Size",
+        "Website Body Width",
+        "Body Background",
+        "Body Font Color",
+        "Hyperlink Color"
+      ]
+    },
+    "verified_caption": "Website Design."
+  },
+  {
+    "article": "https://support.brilliantdirectories.com/support/solutions/articles/12000049066-finance-membership-plans-member-dashboard",
+    "url": "https://s3.amazonaws.com/cdn.freshdesk.com/data/helpdesk/attachments/production/12134332304/original/PVhYc2-a533_BMJsKihRDsGDD3hb1vZ6rQ.png?1699869095",
+    "sha256": "217db56f80e5ff7ea460f29db0e6cf930c086d520936b3ee2d8a4c3c6086224c",
+    "reviewed": {
+      "settings": [
+        "Show Profile Completeness Checklist",
+        "Show Profile Completeness Progress Bar",
+        "Show \"Publish Content\" Quick Links",
+        "Show \"Manage Listing\" Quick Links",
+        "Show \"Account Details\" Snapshot",
+        "Show Embeddable Member Badge Module",
+        "Show \"QR Code\" Module",
+        "Show \"Recent Transactions\" Module"
+      ]
+    },
+    "verified_caption": "Dashboard Display Settings."
+  }
+]

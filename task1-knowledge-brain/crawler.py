@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 from bs4 import BeautifulSoup
@@ -60,12 +60,20 @@ class Network:
         self.next_request = 0.0
 
     def permitted_url(self, url, images=False):
-        parts = urlsplit(url)
+        try:
+            parts = urlsplit(url)
+            if parts.port not in (None, 443) or parts.username is not None or parts.password is not None:
+                return False
+        except ValueError:
+            return False
+        path = unquote(parts.path)
+        if "\\" in path or ".." in path.split("/") or "%" in path or any(ord(c) < 32 for c in url):
+            return False
         allowed = (parts.hostname == self.site or
                    (images and parts.hostname == "s3.amazonaws.com"
                     and parts.path.startswith("/cdn.freshdesk.com/data/helpdesk/attachments/")) or
                    (images and parts.hostname == "cdn.freshdesk.com"))
-        return parts.scheme == "https" and parts.port in (None, 443) and not parts.username and not parts.password and allowed
+        return parts.scheme == "https" and allowed
 
     async def request(self, url, max_bytes, delay):
         for attempt in range(3):
@@ -110,10 +118,16 @@ class Network:
             raise SourceError("robots policy disallows URL")
         return max(self.delay, policy.crawl_delay(AGENT) or 0)
 
-    async def fetch(self, url, images=False):
+    async def fetch(self, url, images=False, *, article_id=None):
+        seen = set()
         for _ in range(4):
             if not self.permitted_url(url, images):
                 raise SourceError("URL outside configured public sources")
+            if url in seen:
+                raise SourceError("redirect loop")
+            seen.add(url)
+            if article_id and article_identity(url) != article_id:
+                raise SourceError("redirect changed article identity")
             delay = await self.allowed_delay(url)
             code, headers, data = await self.request(url, MAX_IMAGE if images else 16_000_000, delay)
             if code in (301, 302, 303, 307, 308) and headers.get("location"):
@@ -123,7 +137,7 @@ class Network:
                 raise SourceGone(f"source returned HTTP {code}")
             if code != 200:
                 raise SourceError(f"source returned HTTP {code}")
-            return data, headers.get("content-type", "").split(";")[0]
+            return data, headers.get("content-type", "").split(";")[0].strip().lower()
         raise SourceError("redirect limit exceeded")
 
 
@@ -272,9 +286,36 @@ async def describe(net, article, url, context, prior):
     return checksum, result.description + (" (Uncertain: " + result.uncertainty + ")" if result.uncertainty else ""), "ready"
 
 
+def article_identity(url):
+    match = re.fullmatch(r"(.*/articles/)(\d+)(?:-[^/]*)?/?", urlsplit(url).path)
+    return match.group(2) if match else None
+
+
+async def fetch_article(net, url):
+    """A stale slug can coexist with a valid numeric Freshdesk link."""
+    key = article_identity(url)
+    candidate = url
+    try:
+        data, _ = await net.fetch(url, article_id=key)
+    except SourceGone as original:
+        if not key or "404" not in str(original):
+            raise
+        parts = urlsplit(url)
+        path = parts.path.split("/articles/")[0] + "/articles/" + key
+        candidate = parts._replace(path=path, query="", fragment="").geturl()
+        if candidate == url:
+            raise
+        data, _ = await net.fetch(candidate, article_id=key)
+    canonical = BeautifulSoup(data, "html.parser", from_encoding="utf-8").select_one('link[rel="canonical"][href]')
+    if key and canonical:
+        target = urljoin(candidate, canonical["href"])
+        if article_identity(target) != key or not net.permitted_url(target):
+            raise SourceError("canonical article identity mismatch")
+    return extract(data, candidate), candidate
+
+
 async def ingest_article(net, url, lastmod):
-    data, _ = await net.fetch(url)
-    article = extract(data, url)
+    article, citation = await fetch_article(net, url)
     image_rows = []
     for src, context in article.images.items():
         prior = one("SELECT * FROM images WHERE article=? AND url=?", (url, src))
@@ -289,6 +330,10 @@ async def ingest_article(net, url, lastmod):
             sections.append((context + "\nScreenshot: " + description, [src]))
     checksum = digest(json.dumps([article.title, article.category, article.folder, sections], ensure_ascii=False))
     with connect() as db:
+        previous = db.execute("SELECT citation_url FROM article_fetch WHERE url=?", (url,)).fetchone()
+        if (previous[0] if previous else url) != citation:
+            db.execute("UPDATE corpus SET version=version+1")
+        db.execute("INSERT OR REPLACE INTO article_fetch VALUES(?,?,0,?,?)", (url,citation,lastmod,now()))
         old = db.execute("SELECT hash,active FROM articles WHERE url=?", (url,)).fetchone()
         if not old or old["hash"] != checksum or not old["active"]:
             replace_chunks(db, url, sections)
@@ -333,6 +378,8 @@ async def synchronize_locked(limit, client):
         pending = []
         with connect() as db:
             old = {r["url"]: r for r in db.execute("SELECT * FROM articles WHERE source='web'")}
+            checks = {r["url"]: r for r in db.execute("SELECT * FROM article_fetch WHERE misses>0")}
+            deferred = 0
             image_pages = {r[0] for r in db.execute("SELECT DISTINCT article FROM images WHERE state NOT IN ('restricted','unsupported')")} if vision else set()
             pending_images = {r[0] for r in db.execute("SELECT DISTINCT article FROM images WHERE state='pending'")} if vision else set()
             removed = [url for url, row in old.items() if row["state"] != "removed" and url not in links]
@@ -341,6 +388,12 @@ async def synchronize_locked(limit, client):
                 db.execute("UPDATE corpus SET version=version+1")
             for url, lastmod in links.items():
                 row = old.get(url)
+                check = checks.get(url)
+                if (row and row["state"] == "failed" and check and check["misses"] >= 2
+                        and check["lastmod"] == lastmod
+                        and (datetime.now(UTC) - datetime.fromisoformat(check["checked"])).days < 7):
+                    deferred += 1
+                    continue
                 if row is None:
                     db.execute("INSERT INTO articles(url,lastmod) VALUES(?,?)", (url,lastmod))
                 elif row["active"] and row["hash"] and row["lastmod"] != lastmod:
@@ -374,6 +427,10 @@ async def synchronize_locked(limit, client):
                         # An undated page may disappear before the sitemap catches
                         # up. Retain the historical chunks, but stop serving them.
                         if isinstance(exc, SourceGone):
+                            db.execute("""INSERT INTO article_fetch VALUES(?,?,1,?,?)
+                                ON CONFLICT(url) DO UPDATE SET
+                                misses=CASE WHEN lastmod IS excluded.lastmod THEN misses+1 ELSE 1 END,
+                                checked=excluded.checked,lastmod=excluded.lastmod""",(url,url,lastmod,now()))
                             changed = db.execute("UPDATE articles SET active=0 WHERE url=? AND active AND hash IS NOT NULL", (url,))
                             if changed.rowcount:
                                 db.execute("UPDATE corpus SET version=version+1")
@@ -382,7 +439,7 @@ async def synchronize_locked(limit, client):
         await asyncio.gather(*(worker() for _ in range(max(1,min(8,int(os.getenv("CRAWL_CONCURRENCY","2")))))))
         with connect() as db:
             db.execute("""UPDATE runs SET state=CASE WHEN failed>0 OR ? THEN 'partial' ELSE 'complete' END,
-                          finished=? WHERE id=?""", (len(batch) < len(pending), now(), run))
+                          finished=? WHERE id=?""", (bool(deferred or len(batch) < len(pending)), now(), run))
     except Exception as exc:
         reason = str(exc) if isinstance(exc, SourceError) else type(exc).__name__
         with connect() as db:

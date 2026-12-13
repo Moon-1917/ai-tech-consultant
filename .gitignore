@@ -12,4 +12,8 @@ __pycache__/
 *.pyc
 *.log
 evaluation/runs/
+*.gguf
+*.safetensors
+screen-cache/
+vision-tools/
 

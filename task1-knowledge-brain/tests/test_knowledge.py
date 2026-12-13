@@ -215,6 +215,9 @@ def test_vision_is_opt_in_and_reindexes_descriptions(api, monkeypatch, provider_
     monkeypatch.setenv("KNOWLEDGE_VISION","1")
     crawl({URL:HTML},extra={IMG:b"fixture bytes"})
     assert calls == [1] and main.index.search("violet")[0]["images"] == [IMG]
+    cloud = main.index.search("violet")[0]
+    assert cloud["kind"] == "image" and cloud["model"] == "Cloud vision"
+    assert main.citations_current([cloud])
     # Change only the image bytes, as on the next daily pass.
     with sqlite3.connect(database()) as db:
         db.execute("UPDATE articles SET checked='2026-01-01'")

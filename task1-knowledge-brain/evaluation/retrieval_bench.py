@@ -5,14 +5,15 @@ import time
 from pathlib import Path
 from statistics import median
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path[:0] = [str(Path(__file__).resolve().parents[i]) for i in (1, 2)]
 from retrieval import index
-from store import database, one
+from store import database, initialize, one
 
 
 def main():
     if not database().exists():
         raise SystemExit("Ingest the sitemap articles before running a retrieval benchmark.")
+    initialize()
     cases = json.loads(Path(__file__).with_name("cases.json").read_text())
     cases = [c for c in cases if c["expected"]["article_id"]]
     started = time.perf_counter()
