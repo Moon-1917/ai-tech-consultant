@@ -408,7 +408,7 @@ function Overview({ settings, epoch }: { settings?: Settings; epoch: number }) {
         </div>
         <div>
           <div>
-            <small>Image analysis</small>
+            <small>Cloud image analysis</small>
             <b>{settings ? (settings.vision ? "Enabled" : "Disabled") : "—"}</b>
           </div>
         </div>

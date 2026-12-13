@@ -121,7 +121,16 @@ export class Inbox {
       e.sources = e.evidence.sources;
       if (e.evidence.status === "escalated") {
         e.status = "escalated";
-        e.reason = "Knowledge Brain escalated the question to an expert.";
+        switch (e.evidence.answer_type) {
+          case "CLARIFICATION_REQUIRED":
+            e.reason = "Knowledge Brain needs clarification. A reviewer can ask the customer for the missing detail.";
+            break;
+          case "PARTIAL_SUPPORTED_ANSWER":
+            e.reason = "Knowledge Brain supports only part of the request. A reviewer must check the remaining details.";
+            break;
+          default:
+            e.reason = "Knowledge Brain escalated the question to an expert.";
+        }
       } else {
         const generated = await this.model.draft(
           e.subject,

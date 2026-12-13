@@ -10,7 +10,13 @@ import {
   FileText,
 } from "lucide-react";
 
-export type Source = { url: string; title: string; images?: string[] };
+export type Source = {
+  url: string;
+  title: string;
+  images?: string[];
+  evidence_type?: "expert" | "image" | "text";
+  model?: string;
+};
 export type Settings = { configured: boolean; provider: string; model: string; vision: boolean };
 export type Sync = {
   running: boolean;
@@ -18,6 +24,18 @@ export type Sync = {
   chunks: number;
   images: number;
   pending_images: number;
+  image_counts?: Record<string, number>;
+  recent_images?: {
+    article: string;
+    title: string;
+    url: string;
+    checked: string;
+    model: string;
+    description: string;
+    state: string;
+    error?: string;
+    elapsed_ms: number;
+  }[];
   failed: number;
   failures?: { url: string; error: string }[];
   recent_runs: {
@@ -159,7 +177,7 @@ export function Sources({ items }: { items: Source[] }) {
   return (
     <ul className="sources">
       {items.map((s, i) => (
-        <li key={s.url}>
+        <li key={s.url + (s.evidence_type ?? "")}>
           <FileText size={17} />
           <div>
             {/^https?:\/\//i.test(s.url) ? (
@@ -168,6 +186,9 @@ export function Sources({ items }: { items: Source[] }) {
               </a>
             ) : (
               s.title
+            )}
+            {s.evidence_type === "image" && (
+              <small>{s.model === "Cloud vision" ? "Cloud screenshot analysis" : "Reviewed screenshot · " + s.model}</small>
             )}
             {s.images
               ?.filter((x) => typeof x === "string" && /^https?:\/\//i.test(x))

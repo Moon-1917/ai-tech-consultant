@@ -288,6 +288,28 @@ describe("isolated inbox workflows", () => {
       }).status,
     ).toBe("simulated_sent");
   });
+  it.each([
+    ["CLARIFICATION_REQUIRED", "needs clarification"],
+    ["PARTIAL_SUPPORTED_ANSWER", "supports only part"],
+  ])("keeps %s for human review without claiming an expert case", async (type, reason) => {
+    const { inbox, lookup, model, store } = setup();
+    store.setStreak("how_to", 20);
+    const raw = { status: "escalated", answer_type: type, answer: "Fixture answer for review.",
+      sources: type === "PARTIAL_SUPPORTED_ANSWER" ? evidence.sources : [] };
+    const client = knowledgeClient("http://fixture.test", async () => Response.json(raw));
+    lookup.mockResolvedValue(await client("Test question"));
+    const row = await inbox.receive(email);
+    expect(row.evidence?.answer_type).toBe(type);
+    expect(row.reason).toContain(reason);
+    expect(row.reason).not.toMatch(/expert/i);
+    expect(row.status).toBe("escalated");
+    expect(row.autonomous).toBe(false);
+    expect(row.draft).toBeNull();
+    expect(row.sources).toEqual(raw.sources);
+    expect(store.streak("how_to")).toBe(0);
+    expect(model.draft).not.toHaveBeenCalled();
+    expect(() => inbox.review(row.id, { action: "approve" })).toThrow();
+  });
   it("isolates failed retrieval and retries the same stored email", async () => {
     const { inbox, lookup, model } = setup();
     lookup.mockRejectedValueOnce(new Problem(503, "Task 1 unavailable"));

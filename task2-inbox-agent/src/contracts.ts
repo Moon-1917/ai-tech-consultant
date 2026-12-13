@@ -49,6 +49,7 @@ export const generation = z
 export const knowledge = z
   .object({
     status: z.enum(["answered", "escalated"]),
+    answer_type: z.string().max(100).optional(),
     answer: z.string().max(30000),
     sources: z
       .array(

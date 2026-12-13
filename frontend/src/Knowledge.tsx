@@ -32,6 +32,7 @@ type Case = {
   question: string;
   status: string;
   reason: string;
+  reason_code?: string;
   answer: string | null;
   version: number;
   evidence: unknown[];
@@ -75,6 +76,7 @@ function Expert({ item, refresh }: { item: Case; refresh: () => void }) {
       }
     >
       <p>{item.reason}</p>
+      {item.reason_code && <small>Diagnostic · {item.reason_code}</small>}
       <Fold title={"Retrieved evidence (" + item.evidence.length + ")"}>
         <Fields value={item.evidence} />
       </Fold>
@@ -173,7 +175,7 @@ function Inventory({ settings }: { settings?: Settings }) {
           </label>
           <button
             className="primary"
-            disabled={crawl.busy || data.running}
+            disabled={!settings || crawl.busy || data.running}
             onClick={() =>
               crawl.perform(async () => {
                 if (
@@ -196,7 +198,7 @@ function Inventory({ settings }: { settings?: Settings }) {
           {settings?.vision
             ? "Image analysis is enabled for eligible screenshots. Model charges may apply."
             : settings
-              ? "Image analysis is disabled. Pending screenshots have no model descriptions."
+              ? "Cloud vision is off. Reviewed local screenshots are searchable. Pending images have no checked description."
               : "Image analysis setting unavailable."}
         </p>
         {data.failures?.map((f) => (
@@ -208,6 +210,56 @@ function Inventory({ settings }: { settings?: Settings }) {
         ))}
         <Problem text={crawl.error || sync.error} />
       </section>
+      {data.image_counts && (
+        <section className="panel">
+          <div className="panel-title">
+            <h2>Screenshot evidence</h2>
+            <Badge>{data.images.toLocaleString()} images</Badge>
+          </div>
+          <div className="tags" style={{ margin: "16px 0" }}>
+            {Object.entries({
+              pending: "Pending",
+              ready: "Processed",
+              failed: "Failed",
+              restricted: "Restricted",
+              review: "Awaiting review",
+              unsupported: "Unsupported",
+            }).map(([k, v]) => (
+              <Badge
+                key={k}
+                tone={
+                  k === "ready"
+                    ? "good"
+                    : k === "failed" && data.image_counts?.failed
+                      ? "bad"
+                      : "neutral"
+                }
+              >
+                {v} · {(data.image_counts?.[k] ?? 0).toLocaleString()}
+              </Badge>
+            ))}
+          </div>
+          {data.recent_images?.map((img) => (
+            <Fold
+              key={img.article + img.url}
+              title={
+                <>
+                  {img.title}
+                  <Badge>{label(img.state)}</Badge>
+                </>
+              }
+            >
+              <p>{img.description || img.error || "Awaiting a check against the original pixels."}</p>
+              {img.description && img.error && <small>Last refresh failed · {img.error}</small>}
+              <small>
+                {img.model} · {when(img.checked)} · {(img.elapsed_ms / 1000).toFixed(2)} s
+              </small>
+              <Sources items={[{ title: img.title, url: img.article, images: [img.url] }]} />
+            </Fold>
+          ))}
+          {!data.recent_images?.length && <p>No local images processed yet.</p>}
+        </section>
+      )}
       <section className="panel">
         <h2>
           <History />
@@ -250,11 +302,22 @@ function Inventory({ settings }: { settings?: Settings }) {
     </>
   );
 }
+const answerTypes: Record<string, string> = {
+  GROUNDED_GENERATED_ANSWER: "Documentation answer",
+  APPROVED_EXPERT_ANSWER: "Approved expert guidance",
+  OFFLINE_EXTRACTIVE_ANSWER: "Offline evidence-based answer",
+  PARTIAL_SUPPORTED_ANSWER: "Partial documentation answer",
+  CLARIFICATION_REQUIRED: "Clarification needed",
+  EXPERT_REVIEW_REQUIRED: "Expert review required",
+};
 export default function Knowledge({ settings }: { settings?: Settings }) {
+  const [mode, setMode] = useState("offline");
   const [q, setQ] = useState(""),
     [n, update] = useState(0);
   const [result, setResult] = useState<{
       answer: string;
+      answer_type: string;
+      reason_code?: string;
       status: string;
       sources: Source[];
       escalation_id?: number;
@@ -283,6 +346,7 @@ export default function Knowledge({ settings }: { settings?: Settings }) {
                 setResult(undefined);
                 const response = await api<NonNullable<typeof result>>("knowledge/query", {
                   question: q,
+                  mode,
                 });
                 setResult(response);
                 update(n + 1);
@@ -306,20 +370,65 @@ export default function Knowledge({ settings }: { settings?: Settings }) {
                 placeholder="How do I change a membership plan?"
               />
             </label>
+            <label className="inline">
+              Answer mode
+              <select
+                disabled={action.busy}
+                value={mode}
+                onChange={(e) => {
+                  setMode(e.target.value);
+                  setResult(undefined);
+                }}
+              >
+                <option value="offline">Offline evidence</option>
+                <option value="auto">Configured model + fallback</option>
+              </select>
+            </label>
             <div className="actions">
               <button className="primary" disabled={action.busy || !q.trim()}>
                 <Search size={16} />
                 {action.busy ? "Searching…" : "Ask Knowledge Brain"}
               </button>
-              <small>AI answers may incur model charges.</small>
+              <small>
+                {mode === "offline"
+                  ? "Searches local documentation and reviewed images. No model charges."
+                  : "Uses the configured provider when available. Charges may apply."}
+              </small>
             </div>
           </form>
           <Problem text={action.error} />
           {action.busy && <Loading>Checking indexed sources and expert answers…</Loading>}
           {result && (
             <div className="answer" aria-live="polite">
-              <Badge>{label(result.status)}</Badge>
+              <div className="tags">
+                <Badge>{answerTypes[result.answer_type] ?? label(result.status)}</Badge>
+                {result.sources.some((s) => s.evidence_type === "image") && (
+                  <Badge tone="good">Image-supported answer</Badge>
+                )}
+              </div>
               <p>{result.answer}</p>
+              {result.reason_code && <small>Diagnostic · {result.reason_code}</small>}
+              {result.answer_type === "CLARIFICATION_REQUIRED" &&
+                result.answer.includes("assigning a different plan") && (
+                  <div className="actions">
+                    {[
+                      "As an administrator, how do I edit a membership plan?",
+                      "How do I change a member's assigned plan?",
+                      "As a member, how do I upgrade my membership plan?",
+                    ].map((choice) => (
+                      <button
+                        key={choice}
+                        onClick={() => {
+                          setQ(choice);
+                          setResult(undefined);
+                          document.querySelector<HTMLTextAreaElement>(".ask textarea")?.focus();
+                        }}
+                      >
+                        {choice}
+                      </button>
+                    ))}
+                  </div>
+                )}
               {!!result.sources.length && (
                 <>
                   <h3>Supporting sources</h3>
