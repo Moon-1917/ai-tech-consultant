@@ -14,6 +14,14 @@ ReqId = Annotated[str, StringConstraints(pattern=r"^R-[1-9]\d*$")]
 TaskId = Annotated[str, StringConstraints(pattern=r"^T-[1-9]\d*$")]
 
 
+ProcessingMode = Literal["offline", "live"]
+
+
+class ProcessingOptions(Strict):
+    # Older API clients submitted an empty object to start a provider run.
+    mode: ProcessingMode = "live"
+
+
 class Intake(Strict):
     project: Annotated[str, StringConstraints(min_length=1, max_length=100)]
     title: Annotated[str, StringConstraints(min_length=1, max_length=160)]
@@ -137,6 +145,7 @@ class Review(Strict):
 
 
 class MeetingSummary(Strict):
+    mode: ProcessingMode | None = None
     id: str
     project: str
     title: str
@@ -150,6 +159,7 @@ class MeetingSummary(Strict):
 
 
 class HistoryItem(Strict):
+    mode: ProcessingMode | None = None
     revision: int
     action: str
     at: str

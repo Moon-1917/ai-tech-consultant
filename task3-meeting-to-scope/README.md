@@ -14,19 +14,31 @@ A consultant saves each transcript under a project name. Using the same name cre
 
 Run the root launcher for normal use. The service also runs with `python -m uvicorn main:app --port 8003` from this folder with the repository root on `PYTHONPATH` and the root dependencies installed. `DATA_DIR` holds private SQLite records, including full transcripts and revision snapshots. `KNOWLEDGE_URL` selects the Knowledge Brain server. `MEETING_MODEL` overrides the active provider model (Gemini by default, or Claude with LLM_PROVIDER=anthropic). Keep this trusted-operator service on loopback.
 
-## Following one meeting
+## Try the offline demonstration
 
-1. Save the meeting. SQLite assigns the next version inside a write transaction. This step works offline.
-2. Process it. The analyst reads passages of up to 10,000 characters with overlap. The scope agent merges quoted observations with the preceding scope. It must preserve unchanged IDs and back each new requirement and removal with a transcript quote. The service accepts up to 240,000 characters and 40 requirements per scope.
-3. The service queries the Brain over HTTP for each requirement. The estimator receives those answers and proposes tasks in dependency order. Each task has an hour range and an implementation approach. The validator checks against the most recent human-approved baseline. The proposal writer receives the validated handoffs.
-4. Review the evidence and assumptions. An unsupported configuration recommendation or an estimate with missing requirements fails the run. Missing credentials for the selected provider cause a visible blocked state. A Brain outage fails the run. The saved meeting can be retried after recovery.
-5. Submit a draft for review and approve or reject it. Only an approved proposal can be exported. Edits require the current revision and return the document to draft. Edits to requirements invalidate their product evidence. Draft previews and scope/estimate exports are internal. Nothing is transmitted to clients.
+In Meetings, save a transcript and leave **Processing mode** on **Offline demonstration**. Select **Generate scope and estimate**. For a follow-up use the same project name after submitting and approving the first draft. A proposal initially stays locked. Submit for review, then approve to enable export. Editing a reviewed artifact reopens it as a draft.
 
-The `stage` field records the current step during processing. New failed or blocked attempts retain that step and a sanitized history note. An older failure without a recorded step has an unknown stage. Successful drafts clear the field.
+For a small synthetic example use the two market transcripts in `fixtures/`. A separate directory example is “Owner: Create membership plans. Configure membership pricing. We need to manage members.” Then add “Owner: Add automated CRM synchronization for approved vendors.” Review the request, evidence and assumptions before accepting any range.
 
-The processing lease prevents duplicate active attempts. A process that dies without recording an error may be retried after 30 minutes without progress. Retrying repeats the model work and may incur additional charges. The API preserves the transcript, including whitespace, through each attempt.
+- Discover supported modes with `GET /processing-modes`. The updated desk checks this before submitting. It refuses to process against an older server that might ignore a mode selection.
+- Send `{"mode":"offline"}` to the processing endpoint. An explicit `?mode=offline` is also supported. Conflicting or invalid modes are rejected.
+- **Live AI provider** requires confirmation in the desk. Send `{"mode":"live"}` only with authorized provider usage. For compatibility, API clients sending no options or an empty object still request the live workflow. Never use that form for a zero-cost run.
+- The mode is recorded with new revisions and displayed on the draft and exports. Older records without mode data remain unclassified. Offline mode uses no model, regardless of configured keys.
 
-Follow-ups compare against the preceding working version. The validator separately receives the latest approved revision from project history. Editing an approved version closes its proposal export gate while preserving that sign-off for future scope comparisons. A new quote confirming the same work counts as unchanged. Separate quotations in the approved proposal include both requirement IDs and descriptions.
+### Six stages
+
+1. Read speaker turns, sentences, lists and explicit request phrases. Keep original quotations. The live analyst instead uses overlapping transcript chunks. Transcripts can contain up to 240,000 characters.
+2. Build the scope from current requests and the preceding working version. Keep unchanged IDs and require transcript evidence for new, modified and removed work. Unclear targets become questions. The offline path refuses empty scopes, overlong passages and more than 40 active requirements. Recheck speaker attribution, negation, compound requests and inferred acceptance checks before approval.
+3. For offline processing, send only the individual requirement description to the local Knowledge Brain endpoint `POST /evidence/offline`. It reads the existing index without running a provider or writing private meeting text into the expert queue. The service rejects external hosts and disables redirects and environment proxies. A current, supported procedure may justify configuration. Related passages are leads for reviewers. Missing evidence requires discovery. A missing or outdated Brain service stops processing safely.
+4. Estimate person-hours. For simple verified settings, allow 2–5 hours to configure and test. Other work allows 2–4 hours for discovery plus 6–12 hours for conditional implementation and testing. Complex items allow 4–8 plus 12–28 hours. Totals include the conditional work. These rules assume sample data, access and a review cycle. They are provisional planning ranges and need confirmation after discovery. Check shared work for double counting.
+5. Compare with the preceding version and separately flag new or changed requirements against the latest approved version. Preserve compatible estimates for unchanged tasks. Omission alone cannot withdraw a requirement. Flagged items require separate quotation and human review. The displayed subtotal covers entire flagged tasks, including modified work. It is included in the total.
+6. Draft the proposal. It includes deliverables, assumptions, estimated effort and approval steps. The human-controlled review transitions, immutable history, revision checks and export gate apply to both modes. The service does not send proposals to customers.
+
+### Failures and retries
+
+Retry the **same** meeting. A failed attempt retains its stage and a sanitized error. Failures from older versions may lack stage or field details. A live retry can reuse validated analyst, scope, estimate and validation handoffs stored privately in SQLite when their inputs, prompt, schema, model and provider match. The documentation step rechecks current sources. Checkpoints clear after a successful draft. Offline retries recompute locally and never use live checkpoints. The lease prevents competing attempts and expires after 30 minutes without progress. Failed attempts stay in history.
+
+The Gemini adapter distinguishes malformed response envelopes, invalid JSON and schema violations. Validation errors report trusted field paths and error categories only. The scope contract requires arrays, nonblank text, exact enum types and IDs such as `R-1`. Equivalent spellings such as `R1` and `non-functional` are normalized before strict validation. Missing values, invalid numbers, unknown fields and duplicate or conflicting IDs remain errors. No requirement or quote is filled in to satisfy a schema. These checks use mocked provider responses. An older generic error does not establish which field failed.
 
 ## Evidence for the assignment
 

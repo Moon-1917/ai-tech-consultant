@@ -39,6 +39,26 @@ def query(api, question=QUESTION, **options):
     return api.post("/query", json={"question": question, **options}).raise_for_status().json()
 
 
+def test_meeting_evidence_is_extractive_read_only_and_does_not_create_cases(api):
+    chunk = article()
+    path = "/evidence/offline"
+    reply = api.post(path, json={"requirement":"Manage members"}).raise_for_status().json()
+    assert reply["answer_type"] == "OFFLINE_EXTRACTIVE_ANSWER"
+    assert reply["evidence_ids"] == [chunk] and reply["sources"][0]["url"] == URL
+    assert "Search Members" in reply["answer"]
+    unsupported = api.post(path, json={"requirement":"Import lunar teleport records."}).json()
+    assert unsupported["status"]=="escalated" and not unsupported["sources"]
+    assert not api.get("/escalations").json()
+
+
+def test_related_passage_alone_cannot_authorize_configuration(api):
+    article()
+    reply = api.post("/evidence/offline",json={"requirement":"Search members by satellite"}).json()
+    assert reply["status"] == "escalated" and reply["answer_type"] == "PARTIAL_SUPPORTED_ANSWER"
+    assert reply["sources"][0]["url"] == URL and reply["escalation_id"] is None
+    assert not api.get("/escalations").json()
+
+
 def test_offline_steps_come_from_current_document_and_canonical_citation(api):
     chunk = article()
     canonical = "https://help.invalid/articles/42"

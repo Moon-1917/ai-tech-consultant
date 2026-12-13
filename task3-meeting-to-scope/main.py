@@ -6,9 +6,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import PlainTextResponse
 
 from consultant_ai import ModelError
-from models import Document, Intake, MeetingDetail, MeetingSummary, Review
+from models import Document, Intake, MeetingDetail, MeetingSummary, ProcessingMode, ProcessingOptions, Review
 import store
-from workflow import WorkflowError, produce
+from workflow import WorkflowError, produce, produce_offline
 
 
 @asynccontextmanager
@@ -25,6 +25,11 @@ def health():
     with store.connection() as db:
         db.execute("SELECT 1 FROM meetings LIMIT 1")
     return {"status": "ok"}
+
+
+@app.get("/processing-modes")
+def processing_modes():
+    return {"processing_modes": ["offline", "live"]}
 
 
 @app.post("/meetings", status_code=201, response_model=MeetingDetail)
@@ -44,14 +49,22 @@ def get_meeting(meeting_id: str):
 
 
 @app.post("/meetings/{meeting_id}/process", response_model=MeetingDetail)
-async def process(meeting_id: str):
-    transcript, base, agreed, lease = store.begin(meeting_id)
+async def process(meeting_id: str, options: ProcessingOptions = ProcessingOptions(),
+                  mode: ProcessingMode | None = None):
+    if mode and "mode" in options.model_fields_set and options.mode != mode:
+        raise HTTPException(422, "Conflicting meeting processing modes.")
+    selected = mode or options.mode
+    transcript, base, agreed, lease = store.begin(meeting_id, selected)
 
     async def progress(label: str):
         store.progress(meeting_id, lease, label)
 
     try:
-        document = await produce(transcript, base, agreed, progress)
+        if selected == "offline":
+            document = await produce_offline(transcript, base, agreed, progress)
+        else:
+            document = await produce(transcript, base, agreed, progress,
+                                     checkpoints=store.Checkpoints(meeting_id, lease))
     except (ModelError, WorkflowError) as exc:
         code = exc.status_code
         # Only persist the shared adapter's sanitized operator message.
@@ -90,6 +103,9 @@ def export(meeting_id: str, kind: Literal["scope", "estimate", "proposal"]):
     doc = Document.model_validate(meeting["document"])
     lines = [f"# {meeting['project']} | {kind.title()}", "",
              f"Meeting {meeting['version']} · Revision {meeting['revision']} · {meeting['status']}", ""]
+    if meeting["mode"] == "offline":
+        lines.extend(["Offline demonstration · Deterministic extraction and planning ranges. "
+                      "No AI provider generated this document.", ""])
     if kind == "scope":
         lines += section("Objectives", doc.scope.objectives)
         lines += section("Requirements and acceptance criteria", [

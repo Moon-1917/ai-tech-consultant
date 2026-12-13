@@ -170,6 +170,56 @@ def check_claim(claim, lookup):
         r"https?://",claim.text,re.I)
 
 
+class EvidenceRequest(BaseModel):
+    requirement: QuestionText
+
+
+@app.post("/evidence/offline", response_model=Reply)
+def offline_evidence(body: EvidenceRequest):
+    """Read-only meeting lookup. No provider, scheduling or expert-case writes.
+
+    A related document can guide discovery. Only an actual supported procedure
+    qualifies as an answer, never keyword overlap on its own.
+    """
+    text = body.requirement
+    rows = [r for r in index.search(text) if r["kind"] == "text"]
+    answer = None if clarify(text) else extract(text, rows)
+    related = []
+    if answer:
+        related = [r for r in rows if r["id"] in answer.ids]
+        if {r["id"] for r in related} != set(answer.ids):
+            related = []
+    else:
+        noise = set("the and with that this our for need want would like should must have "
+                    "from into also please create build configure add enable allow make "
+                    "use using provide new user site website directory".split())
+
+        def keywords(value):
+            return {w.rstrip("s") for w in normalize(value).split()
+                    if len(w) >= 3 and w not in noise}
+
+        terms = keywords(text)
+        for row in rows:
+            overlap = terms & keywords(row["title"] + " " + row["text"])
+            if len(overlap) >= max(2, len(terms) * 0.5) and overlap & keywords(row["title"]):
+                related.append(row)
+                break
+    if not related or not citations_current(related):
+        return Reply(status="escalated", answer_type="EXPERT_REVIEW_REQUIRED",
+                     answer="No verified match in the local documentation. Confirm feasibility during review.",
+                     sources=[], reason_code="INSUFFICIENT_EVIDENCE" if rows else "NO_RELEVANT_DOCUMENTS")
+    full = bool(answer and not answer.partial)
+    excerpt = related[0]["text"]
+    if len(excerpt) > 500:
+        excerpt = excerpt[:500].rsplit(" ", 1)[0] + "…"
+    sources = {r["url"]: Source(title=r["title"], url=r["url"], images=[]) for r in related}
+    return Reply(status="answered" if full else "escalated",
+                 answer_type="OFFLINE_EXTRACTIVE_ANSWER" if full else "PARTIAL_SUPPORTED_ANSWER",
+                 answer=answer.answer if full else "Related documentation only. Verify product fit.\n" +
+                 (answer.answer if answer else excerpt),
+                 sources=list(sources.values()), evidence_ids=[r["id"] for r in related])
+
+
 @app.post("/query", response_model=Reply)
 async def query(body: Question):
     approved = approved_answer(body.question)

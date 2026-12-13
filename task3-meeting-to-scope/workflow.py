@@ -1,5 +1,7 @@
 """Evidence-preserving map/reduce followed by retrieval, estimation and review."""
 import asyncio
+from hashlib import sha256
+import json
 import os
 from collections.abc import Awaitable, Callable
 from typing import TypeVar
@@ -8,7 +10,8 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from consultant_ai import generate
+from consultant_ai import generate, provider, selected_model
+import offline
 from models import (Capability, Changes, Document, Estimate, Findings, Proposal,
                     Scope, Validation)
 
@@ -87,23 +90,38 @@ class BrainResponse(BaseModel):
     sources: list[dict[str, object]]
 
 
-async def lookup(client: httpx.AsyncClient, requirement) -> Capability:
+async def lookup(client: httpx.AsyncClient, requirement, *, local=False) -> Capability:
     question = ("What documented built-in settings or configuration could satisfy this "
                 f"requirement? Cite evidence and identify gaps. {requirement.description}")
     for attempt in range(2):
         try:
-            response = await client.post("/query", json={"question": question})
+            if local:
+                # A legacy /query server could ignore a new mode field and call
+                # a paid model. This distinct endpoint fails closed on old builds.
+                response = await client.post("/evidence/offline", json={"requirement": requirement.description})
+            else:
+                response = await client.post("/query", json={"question": question})
         except httpx.TransportError as exc:
             if attempt == 0 and isinstance(exc, httpx.ConnectError):
                 await asyncio.sleep(0.3)
                 continue
             raise WorkflowError("Knowledge Brain unreachable. Retry after restoring the service.", 503) from exc
         if response.is_error:
+            if local:
+                raise WorkflowError("Offline documentation lookup failed. Restart the updated Knowledge Brain and retry.", 503)
             status = response.status_code if response.status_code in (429, 503) else 502
             raise WorkflowError(f"Knowledge Brain returned HTTP {response.status_code}. Check its ingestion and credentials.", status)
         break
     try:
-        body = BrainResponse.model_validate(response.json())
+        data = response.json()
+        body = BrainResponse.model_validate(data)
+        if local:
+            supported = data.get("answer_type") == "OFFLINE_EXTRACTIVE_ANSWER"
+            if (supported != (body.status == "answered") or data.get("answer_type") not in
+                    {"OFFLINE_EXTRACTIVE_ANSWER", "PARTIAL_SUPPORTED_ANSWER", "EXPERT_REVIEW_REQUIRED"}):
+                raise ValueError("Unexpected provider provenance")
+            if body.sources and not data.get("evidence_ids"):
+                raise ValueError("Missing evidence IDs")
         result = Capability(requirement_id=requirement.id, **body.model_dump())
         if result.status == "answered" and (not result.sources or not result.answer.strip()):
             raise ValueError("Answered without evidence")
@@ -115,6 +133,13 @@ async def lookup(client: httpx.AsyncClient, requirement) -> Capability:
         return result
     except (ValueError, ValidationError) as exc:
         raise WorkflowError("Knowledge Brain returned an invalid evidence record") from exc
+
+
+def required_quotes(scope: Scope, agreed: Document | None) -> list[str]:
+    if not agreed:
+        return []
+    prior = {r.id: r.model_dump(exclude={"quote"}) for r in agreed.scope.requirements}
+    return [r.id for r in scope.requirements if r.model_dump(exclude={"quote"}) != prior.get(r.id)]
 
 
 def validate_estimate(scope: Scope, capabilities: list[Capability], estimate: Estimate) -> None:
@@ -139,21 +164,82 @@ def validate_plan(scope: Scope, capabilities: list[Capability], estimate: Estima
     validate_extra(scope, findings)
 
 
+async def produce_offline(transcript: str, previous: Document | None, agreed: Document | None,
+                          stage: Callable[[str], Awaitable[None]]) -> Document:
+    """Deterministic processing is isolated from all generative transports."""
+    try:
+        await stage("Reading transcript")
+        observations = await asyncio.to_thread(offline.read, transcript)
+        await stage("Reconciling scope")
+        baseline = previous.scope if previous else None
+        scope = offline.reconcile(observations, baseline)
+        changes = compare(scope, baseline, transcript)
+        await stage("Checking product documentation")
+        url = os.getenv("KNOWLEDGE_URL", "http://127.0.0.1:8001")
+        target = urlsplit(url)
+        if (target.scheme != "http" or target.hostname not in {"127.0.0.1", "localhost", "::1"}
+                or target.username is not None or target.path not in {"","/"} or target.query or target.fragment):
+            raise WorkflowError("Offline mode requires a loopback Knowledge Brain address.", 503)
+        async with httpx.AsyncClient(base_url=url, timeout=90, trust_env=False, follow_redirects=False) as client:
+            capabilities = [await lookup(client, r, local=True) for r in scope.requirements]
+        await stage("Estimating effort")
+        estimate = offline.estimate(scope, capabilities, previous)
+        validate_estimate(scope, capabilities, estimate)
+        await stage("Validating changes")
+        findings = offline.validate(scope, capabilities, estimate, changes, agreed)
+        validate_extra(scope, findings)
+        if not set(required_quotes(scope, agreed)) <= set(findings.quote_extra):
+            raise WorkflowError("Changed work needs a separate quote before drafting.", 422)
+        await stage("Drafting proposal")
+        proposal = offline.proposal(scope, estimate, findings)
+        return Document(scope=scope, changes=changes, estimate=estimate, capabilities=capabilities,
+                        proposal=proposal, validation=findings)
+    except ValidationError:
+        raise WorkflowError("Offline output did not meet the document constraints. Review the transcript.", 422) from None
+    except ValueError as exc:
+        # Only the extraction module's fixed operator messages are user-facing.
+        if type(exc) is ValueError and str(exc).startswith(("No active requirement", "Split long transcript",
+                                                          "Offline scope exceeds")):
+            raise WorkflowError(str(exc), 422) from None
+        raise WorkflowError("Unable to process the offline scope. Review the transcript and local settings.", 422) from None
+
+
 async def produce(transcript: str, previous: Document | None, agreed: Document | None,
-                  stage: Callable[[str], Awaitable[None]]) -> Document:
+                  stage: Callable[[str], Awaitable[None]], *, checkpoints=None) -> Document:
+    async def handoff(role, instructions, payload, model, check):
+        """Reuse only locally validated live outputs for identical stage inputs."""
+        key = sha256(json.dumps([role, provider(), selected_model("meeting."+role),
+                                instructions, Guard, model.model_json_schema(), payload],
+                               sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        cached = checkpoints.get(key) if checkpoints else None
+        if cached:
+            try:
+                value = model.model_validate_json(cached)
+                check(value)
+                return value
+            except (ValidationError, WorkflowError):
+                pass
+        value = await agent(role, instructions, payload, model)
+        check(value)
+        if checkpoints:
+            checkpoints.put(key, value.model_dump_json())
+        return value
+
     await stage("Reading transcript")
     observations = []
     for index, passage in enumerate(chunks(transcript)):
-        facts = await agent("analyst", "Extract business goals, deliverables, constraints, "
+        def check_quotes(facts):
+            if any(normalized(f.quote) not in normalized(passage) for f in facts.facts):
+                raise WorkflowError("Analyst attributed a quote absent from the transcript")
+
+        facts = await handoff("analyst", "Extract business goals, deliverables, constraints, "
                             "explicit changes, exclusions and contradictions from this passage. "
                             "For each observation copy a short exact quote. Ask open questions.",
-                            {"passage": passage, "index": index + 1}, Findings)
-        if any(normalized(f.quote) not in normalized(passage) for f in facts.facts):
-            raise WorkflowError("Analyst attributed a quote absent from the transcript")
+                            {"passage": passage, "index": index + 1}, Findings, check_quotes)
         observations.append(facts.model_dump())
     await stage("Reconciling scope")
     baseline = previous.scope if previous else None
-    scope = await agent("scope", "Build the complete updated scope from observations. "
+    scope = await handoff("scope", "Build the complete updated scope from observations. "
                         "Use the prior scope as baseline. Copy every unchanged requirement exactly "
                         "including quote and ID. Preserve IDs for modifications. For new requirements "
                         "assign fresh R-number IDs. Use a verbatim transcript quote from observations "
@@ -162,7 +248,8 @@ async def produce(transcript: str, previous: Document | None, agreed: Document |
                         "only this revision's removals. Expose ambiguity as questions with measurable "
                         "acceptance conditions subject to confirmation.",
                         {"observations": observations,
-                         "previous_scope": baseline.model_dump() if baseline else None}, Scope)
+                         "previous_scope": baseline.model_dump() if baseline else None}, Scope,
+                         lambda value: compare(value, baseline, transcript))
     changes = compare(scope, baseline, transcript)
     await stage("Checking product documentation")
     base_url = os.getenv("KNOWLEDGE_URL", "http://127.0.0.1:8001")
@@ -170,21 +257,21 @@ async def produce(transcript: str, previous: Document | None, agreed: Document |
         capabilities = [await lookup(client, req) for req in scope.requirements]
     inputs = {"scope": scope.model_dump(), "capabilities": [c.model_dump() for c in capabilities]}
     await stage("Estimating effort")
-    estimate = await agent("estimate", "Estimate ordered tasks. Use T-number IDs; list dependencies "
+    estimate = await handoff("estimate", "Estimate ordered tasks. Use T-number IDs; list dependencies "
                            "before dependents. Cover every requirement. Recommend configuration only if "
                            "the retrieved citations actually confirm it. If feasibility is uncertain "
                            "include discovery. Distinguish ranges and assumptions from commitments.",
-                           inputs, Estimate)
-    validate_estimate(scope, capabilities, estimate)
+                           inputs, Estimate, lambda value: validate_estimate(scope, capabilities, value))
     await stage("Validating changes")
-    findings = await agent("validate", "Challenge the scope and estimates. Identify gaps, "
+    findings = await handoff("validate", "Challenge the scope and estimates. Identify gaps, "
                            "unsupported claims and contradictions. Compare to the last HUMAN-APPROVED "
                            "scope when available. Flag added or expanded work requiring separate quotation "
                            "by requirement ID. If nothing has been approved, distinguish tentative scope "
                            "from agreed work.", {**inputs, "estimate": estimate.model_dump(),
                            "delta": changes.model_dump(), "last_approved_scope":
-                           agreed.scope.model_dump() if agreed else None}, Validation)
-    validate_extra(scope, findings)
+                           agreed.scope.model_dump() if agreed else None}, Validation,
+                           lambda value: validate_extra(scope, value))
+    findings.quote_extra = list(dict.fromkeys([*findings.quote_extra, *required_quotes(scope, agreed)]))
     await stage("Drafting proposal")
     proposal = await agent("proposal", "Draft a client-ready proposal in plain English. "
                            "Identify optional and separately quoted work. Use conditional timeline "

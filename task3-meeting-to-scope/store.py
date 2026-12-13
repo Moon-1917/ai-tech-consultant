@@ -9,8 +9,8 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from models import Capability, Document, Intake, Review
-from workflow import compare, validate_plan, WorkflowError
+from models import Capability, Document, Intake, ProcessingMode, Review
+from workflow import compare, validate_plan, WorkflowError, required_quotes
 
 
 def now():
@@ -47,6 +47,33 @@ def initialize():
           meeting_id TEXT REFERENCES meetings(id), revision INTEGER, action TEXT NOT NULL,
           at TEXT NOT NULL, note TEXT NOT NULL, snapshot TEXT,
           PRIMARY KEY(meeting_id, revision))""")
+        # Existing histories stay immutable. Old runs have unknown provenance.
+        db.execute("""CREATE TABLE IF NOT EXISTS processing_modes (
+          meeting_id TEXT REFERENCES meetings(id), revision INTEGER NOT NULL,
+          mode TEXT NOT NULL CHECK (mode IN ('offline','live')),
+          PRIMARY KEY(meeting_id, revision))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS live_checkpoints (
+          meeting_id TEXT REFERENCES meetings(id), signature TEXT NOT NULL,
+          value TEXT NOT NULL, PRIMARY KEY(meeting_id, signature))""")
+
+
+class Checkpoints:
+    """Private, validated handoffs for a live retry. Never cache raw model responses."""
+    def __init__(self, mid, lease):
+        self.mid, self.lease = mid, lease
+
+    def get(self, signature):
+        with connection() as db:
+            row = db.execute("SELECT value FROM live_checkpoints WHERE meeting_id=? AND signature=?",
+                             (self.mid, signature)).fetchone()
+            return row[0] if row else None
+
+    def put(self, signature, value):
+        with connection(write=True) as db:
+            if require(db, self.mid)["lease"] != self.lease:
+                raise HTTPException(409, "A newer processing attempt owns this meeting")
+            db.execute("INSERT OR REPLACE INTO live_checkpoints VALUES(?,?,?)",
+                       (self.mid, signature, value))
 
 
 def require(db, mid):
@@ -57,23 +84,29 @@ def require(db, mid):
 
 
 SUMMARY = "id, project, title, version, revision, status, stage, error, created_at, updated_at"
+MODE = """(SELECT mode FROM processing_modes WHERE meeting_id=meetings.id
+           ORDER BY revision DESC LIMIT 1) AS mode"""
 
 
 def list_meetings():
     with connection() as db:
-        return [dict(row) for row in db.execute(f"SELECT {SUMMARY} FROM meetings ORDER BY created_at DESC")]
+        return [dict(row) for row in db.execute(f"SELECT {SUMMARY}, {MODE} FROM meetings ORDER BY created_at DESC")]
 
 
 def detail(mid):
     with connection() as db:
         row = require(db, mid)
         item = {key: row[key] for key in SUMMARY.split(", ")}
+        item["mode"] = db.execute(f"SELECT {MODE} FROM meetings WHERE id=?", (mid,)).fetchone()[0]
         item["transcript"] = row["transcript"]
         item["document"] = json.loads(row["document"]) if row["document"] else None
         item["previous_requirements"] = (json.loads(row["base_document"])["scope"]["requirements"]
                                          if row["base_document"] else [])
         item["history"] = [dict(h) for h in db.execute(
-            "SELECT revision,action,at,note FROM history WHERE meeting_id=? ORDER BY revision", (mid,))]
+            """SELECT revision,action,at,note,
+              (SELECT mode FROM processing_modes p WHERE p.meeting_id=h.meeting_id
+               AND p.revision<=h.revision ORDER BY p.revision DESC LIMIT 1) AS mode
+              FROM history h WHERE meeting_id=? ORDER BY revision""", (mid,))]
         return item
 
 
@@ -98,7 +131,18 @@ def create(data: Intake):
     return detail(mid)
 
 
-def begin(mid):
+def approved_baseline(db, row):
+    # Editing returns a meeting to draft. An earlier sign-off remains binding.
+    approved = db.execute("""SELECT h.snapshot FROM meetings m
+                          JOIN history h ON h.meeting_id=m.id
+                          WHERE m.project=? AND m.version<? AND h.action='approve'
+                          AND h.snapshot IS NOT NULL
+                          ORDER BY m.version DESC, h.revision DESC LIMIT 1""",
+                          (row["project"], row["version"])).fetchone()
+    return Document.model_validate_json(approved["snapshot"]) if approved else None
+
+
+def begin(mid, mode: ProcessingMode = "live"):
     with connection(write=True) as db:
         row = require(db, mid)
         stale = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
@@ -109,20 +153,15 @@ def begin(mid):
                               """, (row["project"], row["version"] - 1)).fetchone()
         if previous and not previous["document"]:
             raise HTTPException(409, "Process the preceding meeting in this project first")
-        # Editing returns a meeting to draft. The previous sign-off still defines
-        # agreed work until a newer project version or revision is approved.
-        approved = db.execute("""SELECT h.snapshot AS document FROM meetings m
-                              JOIN history h ON h.meeting_id=m.id
-                              WHERE m.project=? AND m.version<? AND h.action='approve'
-                              AND h.snapshot IS NOT NULL
-                              ORDER BY m.version DESC, h.revision DESC LIMIT 1""",
-                              (row["project"], row["version"])).fetchone()
+        approved = approved_baseline(db, row)
         base = previous["document"] if previous else None
         lease = uuid.uuid4().hex
+        db.execute("INSERT OR REPLACE INTO processing_modes VALUES(?,?,?)",
+                   (mid, row["revision"] + 1, mode))
         db.execute("""UPDATE meetings SET status='processing',stage='Starting',lease=?,updated_at=?,
                       base_document=?,error=NULL WHERE id=?""", (lease, now(), base, mid))
         return (row["transcript"], Document.model_validate_json(base) if base else None,
-                Document.model_validate_json(approved["document"]) if approved else None, lease)
+                approved, lease)
 
 
 def progress(mid, lease, label):
@@ -145,6 +184,8 @@ def finish(mid, lease, status, document=None, error=None):
         db.execute("""UPDATE meetings SET status=?,document=?,error=?,revision=?,updated_at=?,
                    stage=?,lease=NULL WHERE id=?""", (status, value, error, rev, at, stage, mid))
         db.execute("INSERT INTO history VALUES(?,?,?,?,?,?)", (mid, rev, status, at, note, value))
+        if document:
+            db.execute("DELETE FROM live_checkpoints WHERE meeting_id=?", (mid,))
         return True
 
 
@@ -180,11 +221,20 @@ def review(mid, change: Review):
             try:
                 revised.changes = compare(revised.scope, base.scope if base else None, row["transcript"])
                 validate_plan(revised.scope, revised.capabilities, revised.estimate, revised.validation)
+                original_flags = set(document.validation.quote_extra)
+                retained = {r.id for r in revised.scope.requirements}
+                if not (original_flags & retained) <= set(revised.validation.quote_extra):
+                    raise WorkflowError("A separate quote cannot be cleared by editing the draft")
             except WorkflowError as exc:
                 raise HTTPException(422, str(exc)) from exc
             document = revised
         elif change.document is not None:
             raise HTTPException(422, "Use Edit to change document contents")
+        if change.action != "reject":
+            missing = set(required_quotes(document.scope, approved_baseline(db, row))) - set(document.validation.quote_extra)
+            if missing:
+                raise HTTPException(422, "Mark changed work for separate quotation before approval: "
+                                    + ", ".join(sorted(missing)))
         rev, at, value = row["revision"] + 1, now(), document.model_dump_json()
         db.execute("UPDATE meetings SET revision=?,updated_at=?,document=?,status=? WHERE id=?",
                    (rev, at, value, target, mid))
