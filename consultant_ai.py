@@ -230,6 +230,84 @@ async def gemini_request(url: str, key: str, body: dict) -> dict:
     raise ModelError("Gemini request failed after retries.")
 
 
+def _gemini_text(result: dict) -> str:
+    """Distinguish envelope failures from failures in the generated document."""
+    candidates = result.get("candidates")
+    if not isinstance(candidates, list) or len(candidates) != 1 or not isinstance(candidates[0], dict):
+        raise ModelError("Gemini response lacks a single valid candidate.", 502)
+    candidate = candidates[0]
+    if candidate.get("finishReason") != "STOP":
+        raise ModelError("Gemini blocked or did not complete the structured response.", 502)
+    content = candidate.get("content")
+    parts = content.get("parts") if isinstance(content, dict) else None
+    if not isinstance(parts, list) or not all(isinstance(p, dict) for p in parts):
+        raise ModelError("Gemini response has invalid candidate content parts.", 502)
+    text = [p.get("text") for p in parts if not p.get("thought")]
+    if not text or not all(isinstance(t, str) for t in text) or not "".join(text).strip():
+        raise ModelError("Gemini response lacks valid structured text.", 502)
+    return "".join(text)
+
+
+def _validation_summary(exc: ValidationError, schema: dict) -> str:
+    """Pydantic locations can contain arbitrary extra keys. Traverse trusted schema names only."""
+    messages = []
+    errors = exc.errors(include_input=False, include_context=False, include_url=False)
+    for error in errors[:5]:
+        node = schema
+        path = ""
+        for part in error["loc"]:
+            if "$ref" in node:
+                node = schema.get("$defs", {}).get(node["$ref"].split("/")[-1], {})
+            if type(part) is int and "items" in node:
+                path += f"[{part}]"
+                node = node["items"]
+            elif part in node.get("properties", {}):
+                path += ("." if path else "") + part
+                node = node["properties"][part]
+            else:
+                path += ".<unknown>" if path else "<unknown>"
+                break
+        messages.append(f"{path or 'document'} ({error['type']})")
+    if len(errors) > len(messages):
+        messages.append(f"{len(errors)-len(messages)} further errors")
+    return ", ".join(messages)
+
+
+def _unique_fields(pairs: list[tuple]) -> dict:
+    """Do not silently let a repeated key overwrite requirements or evidence."""
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ModelError("Gemini Scope contains duplicate JSON fields.", 502)
+    return fields
+
+
+def _normalize_scope(value: object) -> None:
+    """Canonicalize spelling only. Missing values and wrong types must fail validation."""
+    if not isinstance(value, dict):
+        return
+    seen = set()
+    for collection, field in (("requirements", "id"), ("removals", "requirement_id")):
+        entries = value.get(collection)
+        if not isinstance(entries, list):
+            continue
+        for i, item in enumerate(entries):
+            if not isinstance(item, dict):
+                continue
+            raw = item.get(field)
+            if isinstance(raw, str):
+                match = re.fullmatch(r"[Rr]-?([1-9][0-9]*)", raw.strip())
+                if match:
+                    ident = "R-" + match[1]
+                    if ident in seen:
+                        raise ModelError(f"Gemini Scope has a conflicting ID at {collection}[{i}].{field}.", 502)
+                    seen.add(ident)
+                    item[field] = ident
+            if collection == "requirements" and isinstance(item.get("kind"), str):
+                kind = item["kind"].strip().lower()
+                if kind in {"functional", "nonfunctional", "non-functional", "non functional"}:
+                    item["kind"] = "functional" if kind == "functional" else "nonfunctional"
+
+
 async def gemini_generate(key: str, system: str, payload: object, schema: type[T],
                           task: str, images: list[dict]) -> T:
     model = selected_model(task).removeprefix("models/")
@@ -239,6 +317,21 @@ async def gemini_generate(key: str, system: str, payload: object, schema: type[T
     # grammar. Keep these limits in Pydantic and give the estimator explicit guidance.
     estimating = task == "meeting.estimate"
     wire_schema = gemini_schema(schema.model_json_schema(), include_bounds=not estimating)
+    reconciling = task == "meeting.scope"
+    if reconciling:
+        # The wire schema strips regex and string bounds, so give Gemini the exact
+        # local contract both at the field and in the task instructions.
+        id_help = "Use R- followed by a positive integer without leading zeros, e.g. R-1."
+        for name, field in (("Requirement", "id"), ("Removal", "requirement_id")):
+            props = wire_schema.get("$defs", {}).get(name, {}).get("properties", {})
+            if field in props:
+                props[field]["description"] = id_help
+        system += (" Include every required array, using [] when no items are supported. "
+                   "Never invent requirements, quotes or acceptance criteria to fill a field. "
+                   "Each requirement must have id, description, kind, acceptance and quote. "
+                   "Use exactly functional or nonfunctional for kind. Use only nonblank strings "
+                   "of at most 3000 characters for text fields. Keep requirement IDs unique. "
+                   "For both requirements[].id and removals[].requirement_id, " + id_help)
     if estimating:
         system += (" Return at most 120 tasks. Each needs at least one requirement ID, and "
                    "0 < low_hours <= high_hours <= 10000. Use task IDs like T-1 and requirement IDs like R-1.")
@@ -262,16 +355,24 @@ async def gemini_generate(key: str, system: str, payload: object, schema: type[T
         raise
     valid = False
     try:
-        candidates = result.get("candidates", [])
-        if len(candidates) != 1 or candidates[0].get("finishReason") != "STOP":
-            raise ModelError("Gemini blocked or did not complete the structured response.", 502)
-        fields = candidates[0]["content"]["parts"]
-        text = "".join(p["text"] for p in fields if not p.get("thought") and "text" in p)
-        parsed = schema.model_validate_json(text)
+        text = _gemini_text(result)
+        try:
+            if reconciling:
+                scope = json.loads(text, object_pairs_hook=_unique_fields)
+                _normalize_scope(scope)
+                parsed = schema.model_validate(scope, strict=True)
+            else:
+                parsed = schema.model_validate_json(text)
+        except ValidationError as exc:
+            summary = _validation_summary(exc, wire_schema)
+            raise ModelError(f"Gemini {schema.__name__} failed validation at {summary}.", 502) from None
+        except (ValueError, RecursionError):
+            raise ModelError(f"Gemini {schema.__name__} returned invalid JSON.", 502) from None
         valid = True
         return parsed
-    except (AttributeError, TypeError, KeyError, ValidationError):
-        raise ModelError("Gemini output failed schema validation.", 502) from None
+    except ModelError as exc:
+        logger.warning("Gemini validation failed task=%s model=%s error=%s", task, model, exc)
+        raise
     finally:
         usage = result.get("usageMetadata")
         usage = usage if isinstance(usage, dict) else {}
