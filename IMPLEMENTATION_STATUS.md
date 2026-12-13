@@ -1,4 +1,4 @@
-# Submission audit · 13 December 2026
+# Submission audit · 14 December 2026
 
 **Decision — ready for an offline walkthrough. Assignment evidence remains incomplete.** The applicant supplied a deadline of 14 December 2026 at 6 PM IST. This checklist is separate from the four required write-up files.
 
@@ -11,7 +11,7 @@
 | Screenshots | Five public screenshots genuinely processed with SmolVLM and Windows OCR. Checked labels are searchable and cite their original article. See the [pilot](task1-knowledge-brain/README.md). | Five ready, 6,227 pending, five restricted, zero failed. Small text requires review. Cloud vision was disabled. |
 | Inbox | Strict TypeScript ingestion, classification, intent, risk, urgency, knowledge lookup, review, feedback versions and simulated sends work offline. Fixed a discrepancy between draft scoring and delivery checks for credential requests and unsupported links. Human replacements without prior drafts can contribute style feedback. | No real delivery. The saved human replacement followed escalation. It cannot earn an unchanged-draft approval. Eight categories remain at zero. Prompt improvement still needs a real comparison. |
 | Approval policy | The 19th approval keeps the gate closed. The 20th human approval unlocks only subsequent eligible low-risk how-to replies. Edits, replacements, rejection and quality failures revoke the applicable streak. Other categories require human review. | Evidence and intent checks reduce risk. A model can still misclassify a new email. |
-| Meetings | Intake, six stages, evidence, hour ranges, changes, review, version history and export were checked. Fixed lost failure stages, baseline loss after editing approvals, quote-only changes counted as scope growth, malformed source acceptance, premature validator calls and transcript trimming. | The saved meeting remains blocked at revision 1. Its exact Gemini HTTP 400 explanation was discarded by the old adapter. An isolated copy reached draft with mocks. New attempts record the failing stage. No live retry. |
+| Meetings | The offline path completed six stages with the local Knowledge index. A synthetic directory follow-up added two requirements and a provisional 18–41 hours. History, approval and export checks passed. | Gemini scope validation now reports safe field paths. The earlier generic error discarded the rejected field. Live Gemini and Claude generation remain unverified. |
 | Dashboard | All five pages use actual API data. The overview checks health separately from credentials. Knowledge shows sync failures. Inbox separates draft, approval and simulated delivery. Meeting stages use observed state. Evaluations keep unmeasured values blank. | Checked 320, 390, 820, 1,050 and 1,440 px with headless Edge. Reduced motion, keyboard menu, accordions, forms and review actions were exercised. No exhaustive accessibility certification. |
 | Evaluations | The runner no longer lets a plan erase the last scored summary. It exposes returned model identities, validates input rates and suppresses incomplete aggregate latency and cost. | No real two-model scores, live latency or provider charges were measured. See [EVALS.md](EVALS.md). |
 
@@ -31,13 +31,13 @@
 | Three recorded role-plays with a friend including a follow-up | Missing | No recordings in the project. The text fixtures are synthetic. |
 | README, DESIGN, EVALS, AI_LOG and architecture diagram | Partially satisfied | Four Markdown files provided. Live evidence is missing. Confirm the personal AI rejection example against the original conversation. |
 | One AI tool and complete conversation history | Unverified | Codex log excerpts are available. Retain all full threads for the reviewer. |
-| Meaningful commits over four days | Partially satisfied | Genuine dates include 12 and 13 December. No dates were backfilled. |
+| Meaningful commits over four days | Partially satisfied | Check actual Git timestamps. No dates were backfilled. |
 | Ten-minute demo with face for first 30 seconds and one failure | Missing | [Recording guide](DEMO.md) is available. No demo file found. |
 | Individual 30-minute live review and 10–30 hidden cases | Unverified | Rehearse one change and re-run a focused test. Only the evaluator can verify this. |
 
 ## Verification and priorities
 
-`python verify.py` passed 178 tests with zero failures. Shared and HTTP integration 27, Knowledge 87, Inbox 37 and Meetings 27. Inbox compilation, frontend type checking and Vite build passed. An isolated Windows launch covered 15 GET routes and four offline queries. Headless Edge checked role selection, assignment, screenshot citations and mixed evidence on desktop and mobile. The integration suite uses real service calls and mocked model transports. Row digests checked existing articles, images, approvals, mail, meetings and usage.
+On 14 December, `python verify.py` passed 220 tests with zero failures. Shared and HTTP integration 43, Knowledge 89, Inbox 37 and Meetings 51. Inbox compilation, frontend type checking and Vite build passed. A separate Windows launch checked 15 GET routes, mode discovery and an offline retry in desktop and mobile Edge. The meeting used real local retrieval. Provider regressions used fixtures. The December 13 retrieval and image measurements above refer to the earlier corpus snapshot.
 
 1. **Critical.** Resolve the Claude and comparison evidence gap with the evaluator within the zero budget. Record three genuine role-plays, use their transcripts and record the demo. Never describe mocked output as live.
 2. **High.** Confirm the saved failing workflow with authorized model access if available. Review actual answers and image interpretation. Preserve the complete chat history and verify the rejected-answer example.

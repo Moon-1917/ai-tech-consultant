@@ -27,6 +27,8 @@ import {
 import type { Source } from "./common";
 type Requirement = { id: string; description: string; acceptance: string };
 type ChangeKind = "new" | "modified" | "removed" | "unchanged";
+const modeNames = { offline: "Offline demonstration", live: "Live AI provider" };
+type Mode = keyof typeof modeNames;
 type Artifact = Record<string, unknown> & {
   scope: { requirements: Requirement[] };
   estimate: {
@@ -36,18 +38,20 @@ type Artifact = Record<string, unknown> & {
       low_hours: number;
       high_hours: number;
       approach: string;
+      requirements: string[];
     }[];
   };
   changes: Record<ChangeKind, string[]>;
   capabilities: { requirement_id: string; status: string; answer: string; sources: Source[] }[];
   validation: { quote_extra: string[] };
 };
-type HistoryItem = { revision: number; action: string; at: string; note: string };
+type HistoryItem = { revision: number; action: string; at: string; note: string; mode?: Mode | null };
 type Meeting = {
   id: string;
   project: string;
   title: string;
   status: string;
+  mode?: Mode | null;
   version: number;
   revision: number;
   updated_at: string;
@@ -183,15 +187,39 @@ function Timeline({ status, stage, complete }: { status: string; stage?: string;
     </div>
   );
 }
-function EstimateSummary({ doc }: { doc: Artifact }) {
-  const tasks = doc.estimate.tasks;
+type Tasks = Artifact["estimate"]["tasks"];
+
+function hourRange(tasks: Tasks) {
   const total = (field: "low_hours" | "high_hours") =>
     tasks.reduce((sum, t) => sum + t[field], 0).toLocaleString(undefined, { maximumFractionDigits: 2 });
+  return total("low_hours") + "–" + total("high_hours");
+}
+
+function SeparateQuote({ doc, approved }: { doc: Artifact; approved: boolean }) {
+  const extra = new Set(doc.validation.quote_extra);
+  if (!extra.size) return null;
+  const quoted = doc.estimate.tasks.filter((task) => task.requirements.some((id) => extra.has(id)));
+  // A task may also cover earlier work. Its hours cannot be assigned entirely to the change.
+  const standalone = quoted.filter((task) => task.requirements.every((id) => extra.has(id)));
+  return (
+    <p className="note">
+      <strong>Separate quote · {[...extra].join(", ")}</strong>
+      {standalone.length > 0 && (
+        <> · {hourRange(standalone)} developer hours for separate tasks, included in the total.</>
+      )}
+      {standalone.length < quoted.length && " A reviewer must allocate the hours for shared tasks."}
+      {!approved && " Human approval is required before proposal export."}
+    </p>
+  );
+}
+
+function EstimateSummary({ doc }: { doc: Artifact }) {
+  const tasks = doc.estimate.tasks;
   return (
     <>
       <div className="summary-line">
         <Clock size={16} />
-        {total("low_hours")}–{total("high_hours")} developer hours · {tasks.length} tasks
+        {hourRange(tasks)} developer hours · {tasks.length} {tasks.length === 1 ? "task" : "tasks"}
       </div>
       <div className="table-wrap">
         <table>
@@ -207,6 +235,7 @@ function EstimateSummary({ doc }: { doc: Artifact }) {
               <tr key={t.id}>
                 <td>
                   {t.id} · {t.description}
+                  <small>{t.requirements.join(", ")}</small>
                 </td>
                 <td>{label(t.approach)}</td>
                 <td>
@@ -375,6 +404,7 @@ function MeetingReview({ id, refresh, version }: { id: string; refresh: () => vo
   const [observed, observe] = useState<Meeting>(),
     [request, starting] = useState(false);
   const [revision, showRevision] = useState<number | null>(null);
+  const [mode, setMode] = useState<Mode>("offline");
   const running = item.value?.status === "processing" || request;
   useEffect(() => {
     if (!running) return;
@@ -403,9 +433,39 @@ function MeetingReview({ id, refresh, version }: { id: string; refresh: () => vo
   const x = item.value;
   if (!x) return item.error ? <Problem text={item.error} /> : <Loading>Opening meeting…</Loading>;
   const doc = x.document;
+  const recordedMode = request ? mode : running && observed ? observed.mode : x.mode;
   const stale =
     running && !request && Date.now() - Date.parse(observed?.updated_at ?? x.updated_at) > 1800000;
   const retryable = ["received", "blocked", "failed"].includes(x.status) || stale;
+  function processMeeting() {
+    if (
+      mode === "live" &&
+      !confirm(
+        "Send the transcript and project context to the configured AI provider? This can incur charges.",
+      )
+    )
+      return;
+    a.perform(async () => {
+      // A legacy server ignores the request body and always calls the provider.
+      const modes = await api<{ processing_modes?: Mode[] }>("meetings/processing-modes").catch(
+        () => null,
+      );
+      if (!Array.isArray(modes?.processing_modes) || !modes.processing_modes.includes(mode))
+        throw new Error(
+          "Cannot verify this processing mode. Restart the updated meeting service and retry.",
+        );
+      starting(true);
+      observe(undefined);
+      try {
+        await api(base + "/process", { mode });
+        a.notify("Scope and estimate ready for review.");
+      } finally {
+        starting(false);
+        refresh();
+        observe(undefined);
+      }
+    });
+  }
   function review(action: string) {
     a.perform(async () => {
       if (action === "approve" && !confirm("Approve this proposal for client export?")) return;
@@ -430,7 +490,15 @@ function MeetingReview({ id, refresh, version }: { id: string; refresh: () => vo
           </small>
           <h2>{x.title}</h2>
         </div>
-        <Badge>{request ? "Processing" : stale ? "Retry available" : label(x.status)}</Badge>
+        <div className="tags">
+          {recordedMode && (
+            <Badge tone="info">
+              {retryable && !request ? "Last attempt · " : ""}
+              {modeNames[recordedMode]}
+            </Badge>
+          )}
+          <Badge>{request ? "Processing" : stale ? "Retry available" : label(x.status)}</Badge>
+        </div>
       </div>
       <Fold title="Original transcript">
         <blockquote>{x.transcript}</blockquote>
@@ -444,38 +512,47 @@ function MeetingReview({ id, refresh, version }: { id: string; refresh: () => vo
       {stale && <p className="note">No update for 30 minutes. A retry can replace this attempt.</p>}
       {!request && <Problem text={a.error || x.error} />}
       {retryable && !request && (
-        <div className="actions">
-          <button
-            className="primary"
-            disabled={a.busy || item.loading}
-            onClick={() =>
-              a.perform(async () => {
-                starting(true);
-                observe(undefined);
-                try {
-                  await api(base + "/process", {});
-                  a.notify("Scope and estimate ready for review.");
-                } finally {
-                  starting(false);
-                  refresh();
-                  observe(undefined);
-                }
-              })
-            }
-          >
-            Generate scope and estimate
-          </button>
-          <small>Uses the selected model. Charges may apply.</small>
-        </div>
+        <>
+          <label>
+            <span id="processing-mode-label">Processing mode</span>
+            <select
+              value={mode}
+              disabled={a.busy}
+              aria-labelledby="processing-mode-label"
+              aria-describedby="processing-mode-help"
+              onChange={(e) => setMode(e.target.value as Mode)}
+            >
+              <option value="offline">{modeNames.offline}</option>
+              <option value="live">{modeNames.live}</option>
+            </select>
+          </label>
+          <div className="actions">
+            <button className="primary" disabled={a.busy || item.loading} onClick={processMeeting}>
+              Generate scope and estimate
+            </button>
+            <small id="processing-mode-help" aria-live="polite">
+              {mode === "offline"
+                ? "Uses local rules and indexed documentation. No paid API calls."
+                : "Sends meeting content to the configured AI provider. Charges may apply."}
+            </small>
+          </div>
+        </>
       )}
       {doc && (
         <>
           <div className="section-heading">
             <h2>Project documents</h2>
-            {!!doc.validation.quote_extra.length && (
-              <Badge tone="warn">{doc.validation.quote_extra.length} to quote separately</Badge>
-            )}
+            <div className="tags">
+              <Badge>{hourRange(doc.estimate.tasks)} developer hours</Badge>
+              {!!doc.validation.quote_extra.length && (
+                <Badge tone="warn">{doc.validation.quote_extra.length} to quote separately</Badge>
+              )}
+            </div>
           </div>
+          {x.mode === "offline" && (
+            <small>Offline-generated · Estimates use local rules and are subject to human review.</small>
+          )}
+          <SeparateQuote doc={doc} approved={x.status === "approved"} />
           {Object.entries(edit || doc).map(([k, v]) => (
             <Fold key={k} initial={k === "scope"} title={sectionTitles[k] || label(k)}>
               {k === "capabilities" ? (
@@ -568,6 +645,7 @@ function MeetingReview({ id, refresh, version }: { id: string; refresh: () => vo
               <strong>
                 Revision {h.revision} · {label(h.action)}
               </strong>{" "}
+              {h.mode && <Badge tone="info">{modeNames[h.mode]}</Badge>}
               <time dateTime={h.at}>{when(h.at)}</time>
               {h.note && <p>{h.note}</p>}
               {["draft", "submit", "approve", "reject", "edit"].includes(h.action) && (

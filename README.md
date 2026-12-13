@@ -20,7 +20,7 @@ Use a private root `.env` based on [.env.example](.env.example). Process variabl
 
 For an offline walkthrough set `KNOWLEDGE_DAILY_SYNC=0`, `KNOWLEDGE_VISION=0` and leave provider keys unset. Model-backed answers, drafts, scopes and cloud image processing can incur charges. The desk is for one local operator.
 
-Under **Knowledge → Sources**, start a 10-article batch or select the full sitemap. The local database is created per checkout. While running, the scheduler checks for a new UTC day and performs the daily sync. Set `KNOWLEDGE_DAILY_SYNC=0` for manual control. Open **Inbox** for draft review and **Meetings** to import a transcript. Reuse the project name for follow-ups.
+Under **Knowledge → Sources**, start a 10-article batch or select the full sitemap. The local database is created per checkout. While running, the scheduler checks for a new UTC day and performs the daily sync. Set `KNOWLEDGE_DAILY_SYNC=0` for manual control. Open **Inbox** for draft review. In **Meetings**, choose [Offline demonstration](task3-meeting-to-scope/README.md) for a local scope, estimate and proposal. Reuse the project name for follow-ups.
 
 ## Verify
 
