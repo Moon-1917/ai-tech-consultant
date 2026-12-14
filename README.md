@@ -12,6 +12,10 @@ python start.py
 
 Open [the dashboard](http://127.0.0.1:5173) once startup completes. Keep the console open and press Ctrl+C to stop. First launch needs internet access to set up `.venv`, install the locked Node packages and build the apps. The default ports are 5173 and 8001–8003. To run a second checkout, set `CONSULTANT_PORT_OFFSET` to a positive integer to shift all four ports. Local records live under the ignored `data/` directory.
 
+## Public free demo
+
+The repository includes a Render Blueprint for an open demo (`render.yaml`). [Create the free hosted service](https://render.com/deploy?repo=https%3A%2F%2Fgithub.com%2FMoon-1917%2Fai-tech-consultant) from the repository and select the Free instance. The deployment builds the complete app in Docker, binds the dashboard to the host-provided port and uses a fresh temporary data directory; it never copies the local `data/` folder or `.env`. Twenty public help-center pages are queued on first startup. Because this is an open shared demo, anyone can view or change demo records. Do not enter personal, customer or confidential information. Free-host restarts can erase records and the service may sleep when idle. No provider keys are deployed, so use the labeled offline modes; live model generation requires separately configured credentials and may cost money.
+
 ## Configure the provider
 
 Use a private root `.env` based on [.env.example](.env.example). Process variables take priority. The **assignment requires Claude** across all three services. Set `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`. The current development profile uses `LLM_PROVIDER=gemini` with `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Clear incompatible model overrides when switching. Live Claude comparisons remain outstanding.

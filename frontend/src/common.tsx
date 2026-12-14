@@ -17,7 +17,13 @@ export type Source = {
   evidence_type?: "expert" | "image" | "text";
   model?: string;
 };
-export type Settings = { configured: boolean; provider: string; model: string; vision: boolean };
+export type Settings = {
+  configured: boolean;
+  provider: string;
+  model: string;
+  vision: boolean;
+  public_demo?: boolean;
+};
 export type Sync = {
   running: boolean;
   articles: number;

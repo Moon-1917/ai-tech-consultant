@@ -1,6 +1,15 @@
 * {
   box-sizing: border-box;
 }
+.public-demo-notice {
+  margin: 0 0 1rem;
+  padding: .8rem 1rem;
+  border: 1px solid #e5c36e;
+  border-radius: 10px;
+  background: #fff8e5;
+  color: #5e4a1d;
+  font-size: .9rem;
+}
 :root {
   --bg: #f7f8f3;
   --ink: #192f29;

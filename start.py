@@ -91,7 +91,8 @@ def serve():
     env["DATA_DIR"] = str(Path(env.get("DATA_DIR",ROOT/"data")).resolve())
     # An offset lets an isolated verification checkout run beside a working desk.
     offset = int(env.get("CONSULTANT_PORT_OFFSET", "0"))
-    ports = [base + offset for base in (8001, 8002, 8003, 5173)]
+    desk_port = int(env.get("PORT", "5173"))
+    ports = [8001 + offset, 8002 + offset, 8003 + offset, desk_port + offset]
     if min(ports) < 1 or max(ports) > 65535:
         raise SystemExit("CONSULTANT_PORT_OFFSET places a service outside the valid port range.")
     knowledge, inbox, meetings, desk = ports
@@ -116,7 +117,9 @@ def serve():
             processes.append(subprocess.Popen(cmd,cwd=cwd,env={**env,"PORT":str(inbox),"HOST":"127.0.0.1"}))
         # A bookmarked URL should never serve a dashboard with a half-started backend.
         wait_for_services(processes, (knowledge, inbox, meetings))
-        processes.append(subprocess.Popen(python_service("gateway:app", desk), cwd=ROOT, env=env))
+        gateway = [str(PYTHON), "-m", "uvicorn", "gateway:app", "--host",
+                   env.get("CONSULTANT_BIND_HOST", "127.0.0.1"), "--port", str(desk)]
+        processes.append(subprocess.Popen(gateway, cwd=ROOT, env=env))
         wait_for_services(processes, (desk,))
         print(f"Consultant desk: http://127.0.0.1:{desk}",flush=True)
         while True:

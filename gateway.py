@@ -24,7 +24,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Consultant desk", lifespan=lifespan)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost","127.0.0.1","testserver"])
+allowed_hosts = [item.strip() for item in os.getenv(
+    "CONSULTANT_ALLOWED_HOSTS", "localhost,127.0.0.1,testserver").split(",") if item.strip()]
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 SERVICE = {
     "knowledge": os.getenv("KNOWLEDGE_URL", "http://127.0.0.1:8001"),
     "inbox": os.getenv("INBOX_URL", "http://127.0.0.1:8002"),
@@ -52,7 +54,8 @@ def health():
 def settings():
     return {"configured":configured(), "provider":provider(),
             "model":selected_model("knowledge"),
-            "vision":os.getenv("KNOWLEDGE_VISION")=="1"}
+            "vision":os.getenv("KNOWLEDGE_VISION")=="1",
+            "public_demo":os.getenv("PUBLIC_DEMO")=="1"}
 
 
 @app.get("/api/evaluations")

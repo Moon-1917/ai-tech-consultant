@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: businesslabs-ai-tech-consultant-demo
+    runtime: docker
+    plan: free
+    branch: main
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: DATA_DIR
+        value: /tmp/businesslabs-data
+      - key: PUBLIC_DEMO
+        value: "1"
+      - key: KNOWLEDGE_DAILY_SYNC
+        value: "0"
+      - key: KNOWLEDGE_BOOTSTRAP_LIMIT
+        value: "20"
+      - key: KNOWLEDGE_VISION
+        value: "0"
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: CONSULTANT_BIND_HOST
+        value: 0.0.0.0
+      - key: CONSULTANT_ALLOWED_HOSTS
+        value: "*"

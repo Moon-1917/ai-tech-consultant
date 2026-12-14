@@ -50,6 +50,10 @@ async def daily(app):
 async def lifespan(app):
     initialize()
     app.state.job = None
+    bootstrap_limit = int(os.getenv("KNOWLEDGE_BOOTSTRAP_LIMIT", "0"))
+    if bootstrap_limit > 0 and not one(
+            "SELECT 1 FROM articles WHERE active=1 AND hash IS NOT NULL LIMIT 1"):
+        start_sync(app, min(bootstrap_limit, 100))
     timer = asyncio.create_task(daily(app)) if os.getenv("KNOWLEDGE_DAILY_SYNC", "1") == "1" else None
     yield
     for task in (timer, app.state.job):
