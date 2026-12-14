@@ -75,7 +75,7 @@ SECTIONS = {
 }
 
 COMMON = set("""how do does can could i my me we our it what is are work works in the a an to as
-for of with on s you tell about brilliant directories admin administrator by from where change
+for of with on s you tell about brilliant directories admin administrator by from where and or but change
 changing set setting settings up setup create add new edit editing switch different modify update
 configure managed manage own myself please want need would like available options""".split())
 
@@ -305,16 +305,68 @@ def extract(question, evidence):
 
 
 def general_extract(question, evidence):
-    """High precision fallback for other clearly titled procedural articles."""
+    """Copy tightly matched source sentences for other supported questions."""
     words = set(normalize(question).split()) - COMMON
-    if len(words)<2 or not re.search(r"\bhow\b",question,re.I):
+    if len(words) < 2:
         return None
+    # A general product guide cannot establish what happened to one customer's
+    # payment or account. Keep those requests in human review.
+    if re.search(r"\b(?:my|your)\b.{0,45}\b(?:payment|invoice|transaction|account|membership|subscription|profile|listing)\b"
+                 r".{0,45}\b(?:paid|received|active|activated|approved|processed|successful|failed|visible|status)\b",
+                 question, re.I):
+        return None
+
+    aliases = {"mailboxes":"mailbox", "newsletters":"newsletter", "directories":"directory",
+               "tiers":"tier", "categories":"category", "headers":"header", "forwarders":"forwarder",
+               "profiles":"profile", "members":"member", "charges":"charge", "invoices":"invoice",
+               "actions":"action", "rules":"rule", "suggestions":"suggestion", "fields":"field",
+               "results":"result", "statuses":"status", "accounts":"account", "subscriptions":"subscription"}
+    words = {aliases.get(word, word) for word in words}
+    threshold = max(2, len(words) // 3)
+
     for item in evidence:
-        if item.get("kind")!="text" or item["score"]<0.32:
+        if item.get("kind") != "text" or item["score"] < 0.14:
             continue
-        if not words <= set(normalize(item["title"]).split()):
-            continue
-        steps = re.findall(r"(?:^|\s)([1-9])\.\s+((?:Open|Click|Navigate|Select|Go to|Enter|Choose|Save)\b[^.]{6,200}\.)",item["text"],re.I)
-        if len(steps)>=2 and [int(i) for i,_ in steps]==list(range(1,len(steps)+1)):
-            return Extract("\n".join(i+". "+text for i,text in steps),[item["id"]],partial=True)
+        sentences = [clean(s) for s in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"“])", item["text"])
+                     if 28 <= len(s.strip()) <= 650]
+        ranked = []
+        for sentence in sentences:
+            sentence_terms = {aliases.get(word, word) for word in normalize(sentence).split()}
+            title_terms = {aliases.get(word, word) for word in normalize(item["title"]).split()}
+            overlap = len(words & sentence_terms)
+            title_overlap = len(words & title_terms)
+            if overlap >= threshold:
+                ranked.append((overlap * 3 + title_overlap, overlap, sentence))
+        ranked.sort(key=lambda value: (-value[0], -value[1], len(value[2])))
+        if ranked:
+            chosen = []
+            for _, _, sentence in ranked:
+                if sentence not in chosen:
+                    chosen.append(sentence)
+                if len(chosen) == 2:
+                    break
+            coverage = len(words & {aliases.get(word, word)
+                                    for sentence in chosen for word in normalize(sentence).split()})
+            # A source that mentions only the supported half of a compound
+            # request must not be used to answer the unsupported half (for
+            # example, plan changes plus forcing a refund).
+            if coverage < max(threshold, (len(words) * 3 + 4) // 5):
+                continue
+            # The reply is verbatim source text; it does not paraphrase a weak
+            # match or claim a customer-specific outcome.
+            return Extract("Relevant documentation:\n" + "\n".join(chosen), [item["id"]],
+                           partial=coverage < max(threshold, (len(words) + 1) // 2))
+    # Preserve the previous numbered-procedure fallback for narrowly titled
+    # how-to pages whose workflow is present as an ordered list.
+    if re.search(r"\bhow\b", question, re.I):
+        for item in evidence:
+            if item.get("kind") != "text" or item["score"] < 0.32:
+                continue
+            if not words <= set(normalize(item["title"]).split()):
+                continue
+            steps = re.findall(
+                r"(?:^|\s)([1-9])\.\s+((?:Open|Click|Navigate|Select|Go to|Enter|Choose|Save)\b[^.]{6,200}\.)",
+                item["text"], re.I)
+            if len(steps) >= 2 and [int(i) for i, _ in steps] == list(range(1, len(steps) + 1)):
+                return Extract("\n".join(i + ". " + text for i, text in steps), [item["id"]], partial=True)
     return None

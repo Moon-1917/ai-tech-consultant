@@ -78,6 +78,48 @@ def test_manifest_resume_and_incremental_update(api):
     assert api.get("/articles").json()[0]["folder"] == "Hosting"
 
 
+def test_offline_general_answer_copies_a_relevant_cited_sentence(api):
+    article = SITE + "/support/solutions/articles/101-newsletters"
+    sentence = ("Members who have opted in to receive email newsletters from the directory "
+                "may receive mass email newsletters.")
+    html = f"<article><h1>Mass email newsletters</h1><p>{sentence}</p></article>"
+    crawl({article: html})
+
+    response = api.post("/query", json={
+        "question": "Who may receive a mass email newsletter from my directory?",
+        "mode": "offline",
+    })
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "answered"
+    assert result["answer_type"] == "OFFLINE_EXTRACTIVE_ANSWER"
+    assert sentence in result["answer"]
+    assert result["sources"][0]["url"] == article
+    assert result["evidence_ids"]
+
+
+def test_offline_general_answer_never_infers_a_personal_payment_outcome(api, monkeypatch):
+    article = SITE + "/support/solutions/articles/101-payments"
+    html = ("<article><h1>Payment status</h1><p>Administrators can review payment status "
+            "and transaction history in the billing dashboard.</p></article>")
+    crawl({article: html})
+    evidence = main.index.search("How do administrators review payment status and transaction history?")
+    assert evidence
+    monkeypatch.setattr(main.index, "search", lambda _question: evidence)
+
+    response = api.post("/query", json={
+        "question": "Has my payment been received and is my account active?",
+        "mode": "offline",
+    })
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == "escalated"
+    assert result["answer_type"] == "EXPERT_REVIEW_REQUIRED"
+    assert result["sources"] == []
+
+
 def test_partial_sitemap_never_deletes(api):
     crawl({URL:HTML})
     child = SITE + "/missing-map.xml"

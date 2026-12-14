@@ -1,23 +1,22 @@
-# Evaluation report · 13 December 2026
+# Evaluation report · 14 December 2026
 
 ## What has been measured
 
 Two questions guide this evaluation. Can the system find the right product evidence? Can it preserve the operator's decisions when a model, a service or a reviewer makes a mistake? The first test uses public articles. The second uses deterministic responses, real application logic, HTTP and temporary SQLite databases. Live comparison of generated answers is a separate step.
 
-The installed snapshot has 1,559 indexed web articles and 9,549 active chunks including expert material. The slug and numeric links for article 12000030833 both returned HTTP 404. No full recrawl was run. Of 6,237 image references, 6,227 remain pending, five are restricted and five have reviewed local descriptions.
+The current offline run used the saved local snapshot: 1,556 active web articles and 9,759 chunks. Article 12000030833 previously returned HTTP 404 at both its slug and numeric links. No full recrawl was run for this measurement. Image-processing counts below refer to the earlier reviewed pilot and have not been refreshed in this run.
 
 ### Retrieval from the actual help center
 
-Each method searched the same 18 questions with known article IDs. A hit requires the labeled article among the first six results. MRR averages reciprocal first-hit rank, counting misses as zero. Index construction took 2.71 seconds on this run.
+Each method searched the same 18 questions with known article IDs. A hit requires the labeled article among the first six results. MRR averages reciprocal first-hit rank, counting misses as zero. Index construction took 8.87 seconds on this run.
 
 | Ranking method | Source in first six | MRR | Median warm search |
 |---|---:|---:|---:|
-| TF–IDF | 14/18 | 0.630 | 10.8 ms |
-| Truncated SVD | 11/18 | 0.419 | 10.2 ms |
-| Prior hybrid with diverse sources | 15/18 | 0.733 | 44.5 ms |
-| Current hybrid | 15/18 | 0.733 | 13.8 ms |
+| TF–IDF | 14/18 | 0.630 | 34.4 ms |
+| Truncated SVD | 9/18 | 0.319 | 31.1 ms |
+| Hybrid (current) | 15/18 | 0.736 | 43.5 ms |
 
-The three misses remain KB-10, KB-13 and KB-16. Earlier timings came from a separate run. Latency differences cannot be attributed to ranking alone. These questions informed tuning and measure retrieval only.
+The three hybrid misses are KB-10, KB-13 and KB-16. Latencies are warm local search medians; environment and index build can affect them. These results measure retrieval only.
 
 ### Direct answers and screenshot checks
 
@@ -33,7 +32,7 @@ With the default local data directory populated, reproduce this measurement from
 
 ### Deterministic tests
 
-The December 14 offline run passed 273 tests with zero failures and no reported skips: shared and HTTP integration 55, Knowledge Brain 94, Inbox Agent 45, and Meeting-to-Scope 79. The Inbox TypeScript build, frontend type check and Vite production build passed. Run `python start.py --setup-only` followed by `python verify.py`. Verification strips provider credentials and rebuilds the inbox. Starlette warns about the test client and Node marks SQLite experimental.
+The December 14 `python verify.py` run passed 275 tests with zero failures and no skips: shared and HTTP integration 55, Knowledge Brain 96, Inbox Agent 45, and Meeting-to-Scope 79. Inbox TypeScript compilation, frontend type checking and the Vite production build passed. Run `python start.py --setup-only` followed by `python verify.py`. Verification strips provider credentials and rebuilds the inbox. Starlette warns about the test client and Node marks SQLite experimental.
 
 The integration test starts the three services on loopback ports with temporary databases. A question first becomes an escalation. An expert approves an answer. The inbox and meeting services then receive the same citation over the Knowledge API. The test edits a draft, restarts the inbox and checks that the final reply survived. It also checks that a duplicate send fails and that a proposal download requires review and approval. The model transports in this test are fixtures.
 
@@ -43,7 +42,7 @@ Other tests exercise invalid JSON, missing credentials, invalid source reference
 
 A deterministic HTTP run used a private copy of the local Knowledge Brain database and no provider credentials. One synthetic email reproduced the four screenshot topics: plan upgrade, payment failure, membership activation and profile visibility. The Inbox returned a deterministic draft for human review, four documented issue responses and seven source URLs. This verifies the local application path and citation metadata; it is not a Gemini or Claude generation result.
 
-A separate 67-case HTTP rubric run is recorded in [offline-results.json](evaluation/offline-results.json). It is a rule-based diagnostic, not a model evaluation: query 4/24, chat 4/24, Inbox 2/21 and Meetings 9/22 cases met every configured assertion. The Inbox assertions confirmed a draft, offline mode, source trace and review gate in all 21 cases, while category, risk and topical checks remain incomplete. These misses are open quality work and must not be described as passing model evaluations.
+A separate 67-scenario, 91-run HTTP rubric is recorded in [offline-results.json](evaluation/offline-results.json). It is a rule-based diagnostic, not a model evaluation. Cases meeting every configured assertion: Knowledge query 8/24 (median 62.16 ms), Knowledge chat 8/24 (61.22 ms), Inbox 4/21 (91.76 ms), Meetings 9/22 (754.23 ms across 16 timed cases). Retrieval source-at-six was 15/18 with MRR 0.736. Query/chat image checks were 0/1; concept checks 7/20; Inbox topical checks 4/21; meeting requirement anchors 9/16. Inbox draft, offline-mode, review-gate, source-trace and no-customer-status-claim assertions each passed 21/21. These remain failing quality evaluations despite the passing unit suite. The run made no model calls and reports zero provider charges; local compute cost was not measured.
 
 The supplied master prompt also asks for ChromaDB retrieval. No ChromaDB collection exists in the checkout or configured data folder; this version reuses SQLite chunks and the measured TF–IDF/SVD hybrid index. ChromaDB integration remains incomplete. No new collection was created over the saved corpus.
 
