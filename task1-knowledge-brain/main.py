@@ -17,6 +17,7 @@ from crawler import synchronize, syncing
 from retrieval import index
 from extractive import clarify, extract, visual_question, normalize
 from local_images import inventory, visual_rows, VISUAL_JOIN
+from conversation import Turn, conversations, resolve_message
 from store import DeletedCase, approved_answer, connect, initialize, many, now, one, record_issue, resolve, set_deleted
 
 QuestionText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
@@ -66,6 +67,12 @@ class Question(BaseModel):
     mode: Literal["auto", "offline", "provider"] = "auto"
 
 
+class ChatQuestion(Question):
+    mode: Literal["offline", "provider"] = "offline"
+    conversation_id: str | None = Field(default=None, min_length=1, max_length=128)
+    sources_only: bool = False
+
+
 class Source(BaseModel):
     title: str
     url: str
@@ -84,6 +91,26 @@ class Reply(BaseModel):
                          "CLARIFICATION_REQUIRED","EXPERT_REVIEW_REQUIRED"]
     reason_code: str | None = None
     evidence_ids: list[str] = []
+
+
+class ChatSource(Source):
+    reference: str
+    excerpt: str
+
+
+class ChatReply(Reply):
+    sources: list[ChatSource]
+    outcome: Literal["ANSWERED", "CLARIFICATION_REQUIRED", "EXPERT_REVIEW"]
+    conversation_id: str
+    processing_mode: Literal["deterministic", "expert", "external_llm", "sources_only"]
+
+
+class Statistics(BaseModel):
+    articles: int
+    chunks: int
+    words: int
+    categories: dict[str, int]
+    last_success: str | None
 
 
 class Citation(BaseModel):
@@ -114,6 +141,23 @@ class Resolution(BaseModel):
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "knowledge", "provider": provider(), "model_configured": configured()}
+
+
+@app.get("/stats", response_model=Statistics)
+def statistics():
+    # Count tokens in actual indexed text, including overlap between chunks.
+    with connect() as db:
+        db.execute("BEGIN")
+        categories = dict(db.execute("""SELECT COALESCE(NULLIF(category,''),'Uncategorized'),count(*)
+                         FROM articles WHERE active AND hash IS NOT NULL AND source='web' GROUP BY 1"""))
+        chunks, words = 0, 0
+        for row in db.execute("""SELECT text FROM chunks JOIN articles USING(url)
+                            WHERE active AND (hash IS NOT NULL OR source LIKE 'expert:%')"""):
+            chunks += 1
+            words += len(row[0].split())
+        last = db.execute("SELECT max(finished) FROM runs WHERE state='complete'").fetchone()[0]
+    return Statistics(articles=sum(categories.values()), chunks=chunks, words=words,
+                      categories=categories, last_success=last)
 
 
 log = logging.getLogger("knowledge.query")
@@ -222,6 +266,19 @@ def offline_evidence(body: EvidenceRequest):
 
 @app.post("/query", response_model=Reply)
 async def query(body: Question):
+    return await answer_question(body)
+
+
+def expert_review(question, evidence, code):
+    case = record_issue(question, evidence, REASONS[code])
+    with connect() as db:
+        db.execute("INSERT OR REPLACE INTO issue_diagnostics VALUES(?,?,?)", (case, code, now()))
+    log.info("Expert review case=%s reason=%s passages=%d", case, code, len(evidence))
+    return Reply(status="escalated", answer_type="EXPERT_REVIEW_REQUIRED", reason_code=code,
+                 answer="An expert needs to review this question.", sources=[], escalation_id=case)
+
+
+async def answer_question(body: Question, *, selected=None, sources_only=False):
     approved = approved_answer(body.question)
     if approved:
         return Reply(status="answered", answer_type="APPROVED_EXPERT_ANSWER", answer=approved["answer"],
@@ -234,17 +291,14 @@ async def query(body: Question):
     lookup = {item["id"]:item for item in evidence}
 
     def escalate(code):
-        case = record_issue(body.question,evidence,REASONS[code])
-        with connect() as db:
-            db.execute("INSERT OR REPLACE INTO issue_diagnostics VALUES(?,?,?)",(case,code,now()))
-        log.info("Expert review case=%s reason=%s passages=%d",case,code,len(evidence))
-        return Reply(status="escalated",answer_type="EXPERT_REVIEW_REQUIRED",reason_code=code,
-                     answer="An expert needs to review this question.",sources=[],escalation_id=case)
+        return expert_review(body.question, evidence, code)
 
     def supported(answer, ids, kind, reason=None):
         used = [lookup[i] for i in dict.fromkeys(ids)]
         if not used or not citations_current(used):
             return escalate("CITATION_VALIDATION_FAILED")
+        if selected is not None:
+            selected.extend(used)
         sources = {}
         for item in used:
             key = (item["url"],item["kind"])
@@ -283,6 +337,20 @@ async def query(body: Question):
             return supported(result.answer,result.ids,kind,reason)
         return None
 
+    if sources_only:
+        result = offline()
+        if result:
+            return result
+        # A source browser can show a relevant passage even when the available
+        # material does not contain a complete procedure. Never treat it as advice.
+        from extractive import COMMON
+        terms = set(normalize(body.question).split()) - COMMON
+        ids = [row["id"] for row in evidence if row["kind"] == "text" and (
+            row.get("section") is not None or (len(terms) >= 2 and row["score"] >= .20
+            and terms <= set(normalize(row["title"] + " " + row["text"]).split())))]
+        if ids:
+            return supported("", ids, "OFFLINE_EXTRACTIVE_ANSWER")
+        return escalate("INSUFFICIENT_EVIDENCE")
     if body.mode=="offline":
         return offline() or escalate("LOW_RETRIEVAL_CONFIDENCE" if max(e["score"] for e in evidence)<0.15
                                      else "INSUFFICIENT_EVIDENCE")
@@ -315,6 +383,50 @@ async def query(body: Question):
     if visual_question(body.question) and not any(lookup[i]["kind"]=="image" for i in ids):
         return escalate("CITATION_VALIDATION_FAILED")
     return supported("\n".join(claim.text for claim in result.claims),ids,"GROUNDED_GENERATED_ANSWER")
+
+
+@app.post("/chat", response_model=ChatReply)
+async def chat(body: ChatQuestion):
+    token, history = conversations.begin(body.conversation_id)
+    question, topic, clarification = resolve_message(body.question, history)
+    selected = []
+    if clarification:
+        reply = Reply(status="escalated", answer_type="CLARIFICATION_REQUIRED", answer=clarification, sources=[])
+    else:
+        reply = await answer_question(Question(question=question, mode=body.mode),
+                                      selected=selected, sources_only=body.sources_only)
+    mode = {"APPROVED_EXPERT_ANSWER": "expert", "GROUNDED_GENERATED_ANSWER": "external_llm"}.get(
+        reply.answer_type, "deterministic")
+    if reply.answer_type == "CLARIFICATION_REQUIRED":
+        outcome = "CLARIFICATION_REQUIRED"
+        if "own subscription" in reply.answer:
+            topic = "plan_role"
+    elif reply.answer_type == "EXPERT_REVIEW_REQUIRED":
+        outcome = "EXPERT_REVIEW"
+        reply.answer = REASONS[reply.reason_code].rstrip(".") + ". An expert review has been requested."
+        topic = None
+    elif reply.answer_type == "PARTIAL_SUPPORTED_ANSWER" and not body.sources_only:
+        outcome = "EXPERT_REVIEW"
+        reply.escalation_id = expert_review(question, selected, "INSUFFICIENT_EVIDENCE").escalation_id
+        reply.answer += "\nThese are partial instructions. An expert review has been requested."
+    else:
+        outcome = "ANSWERED"
+
+    sources = []
+    if mode == "expert":
+        source = reply.sources[0]
+        sources.append(ChatSource(**source.model_dump(), reference=source.url.rsplit("/", 4)[-3] +
+                                  " / version " + source.url.rsplit("/", 1)[-1], excerpt=reply.answer))
+    for row in selected:
+        sources.append(ChatSource(title=row["title"], url=row["url"], images=row["images"],
+                                  evidence_type=row["kind"], model=row.get("model"),
+                                  reference=row["id"], excerpt=row["text"]))
+    if body.sources_only and sources:
+        reply.answer = ""
+        mode = "sources_only"
+    history.append(Turn(body.question, reply.answer[:4000], topic, tuple(s.reference for s in sources)))
+    return ChatReply(**reply.model_dump(exclude={"sources"}), sources=sources, processing_mode=mode,
+                     outcome=outcome, conversation_id=token)
 
 
 @app.post("/ingestion/run", status_code=202)

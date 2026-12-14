@@ -113,6 +113,17 @@ export class Store {
   setStreak(c: Category, n: number) {
     this.db.prepare("UPDATE streaks SET streak=? WHERE category=?").run(n, c);
   }
+  // Credit only consecutive approvals from the same drafting engine.
+  // Legacy streaks belong to the previously configured external model.
+  selectLane(category: Category, model: string) {
+    const key = "lane:" + category;
+    const value = (k: string) => this.db.prepare("SELECT value FROM config WHERE key=?").get(k)?.value;
+    if ((value(key) ?? value("model")) !== model) {
+      this.setStreak(category, 0);
+      this.event("Drafting engine changed. Reset approvals for " + category);
+    }
+    this.db.prepare("INSERT OR REPLACE INTO config VALUES(?,?)").run(key, model);
+  }
   versions(): Version[] {
     return this.db
       .prepare("SELECT data FROM versions ORDER BY id DESC")

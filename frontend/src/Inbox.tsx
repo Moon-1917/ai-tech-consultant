@@ -17,6 +17,8 @@ import {
   when,
 } from "./common";
 type Email = {
+  draftingMode?: "deterministic" | "external";
+  issues?: { question: string; topic: string; status: string; answer: string; sources: Source[]; escalationId?: number }[];
   id: string;
   subject: string;
   body: string;
@@ -40,6 +42,12 @@ type Email = {
   history: { action: string; detail: string; at: string }[];
 };
 type Freedom = { category: string; streak: number; eligible: boolean };
+type InboxHealth = { offlineDrafting: boolean; credentialsConfigured: boolean };
+async function checkOffline() {
+  const health = await api<InboxHealth>("inbox/health");
+  if (!health.offlineDrafting)
+    throw new Error("Restart the updated Inbox service to enable offline drafting.");
+}
 type Regression = {
   candidatePassed: number;
   evaluated: number;
@@ -76,17 +84,21 @@ export default function Inbox() {
     [body, setBody] = useState(""),
     [requestId, newId] = useState(() => crypto.randomUUID());
   const [compose, toggle] = useState(false),
+    [mode, setMode] = useState("offline"),
     [tab, view] = useState("Messages");
   const deleted = tab === "Deleted",
     folder = deleted ? "?deleted=true" : "";
   const list = useLoad<Email[]>("inbox/emails" + folder, version),
+    health = useLoad<InboxHealth>("inbox/health", version),
     autonomy = useLoad<Freedom[]>("inbox/autonomy", version),
     action = useAction();
   const reload = () => refresh((v) => v + 1);
   async function receive() {
+    if (mode === "offline") await checkOffline();
+    else if (!confirm("Send this email to the configured external AI provider? This may incur charges.")) return;
     let response: Email;
     try {
-      response = await api<Email>("inbox/emails", { id: requestId, subject, body });
+      response = await api<Email>("inbox/emails?mode=" + mode, { id: requestId, subject, body });
     } catch (error) {
       try {
         response = await api<Email>("inbox/emails/" + requestId);
@@ -98,11 +110,12 @@ export default function Inbox() {
     setSubject("");
     setBody("");
     setFilter("");
+    setMode("offline");
     newId(crypto.randomUUID());
     toggle(false);
     reload();
     if (response.status === "blocked") action.notify("Email saved. Drafting is blocked.", "warn");
-    else action.notify("Email added to the simulated inbox.");
+    else action.notify(response.draftingMode === "deterministic" ? "Offline draft prepared." : "Email added to the simulated inbox.");
   }
   const visible = list.value?.filter((row) => !filter || row.category === filter);
   const current = visible?.find((row) => row.id === id) ?? visible?.[0];
@@ -181,11 +194,18 @@ export default function Inbox() {
                     onChange={(e) => setBody(e.target.value)}
                   />
                 </label>
+                <label>
+                  Drafting mode
+                  <select value={mode} disabled={action.busy} onChange={(e) => setMode(e.target.value)}>
+                    <option value="offline">Offline · Deterministic documentation</option>
+                    <option value="live" disabled={!health.value?.credentialsConfigured}>External AI provider</option>
+                  </select>
+                </label>
                 <div className="actions">
                   <button className="primary" disabled={action.busy || !subject.trim() || !body.trim()}>
                     {action.busy ? "Preparing draft…" : "Create draft"}
                   </button>
-                  <small>Uses the selected model. Delivery is simulated.</small>
+                  <small>{mode === "offline" ? "Uses local documentation. No model calls." : "External generation may incur charges."} Delivery is simulated.</small>
                 </div>
               </form>
             )}
@@ -237,6 +257,7 @@ export default function Inbox() {
                 key={current.id + current.updatedAt}
                 id={current.id}
                 folder={folder}
+                offlineAvailable={health.value?.offlineDrafting === true}
                 refresh={reload}
               />
             ) : (
@@ -295,7 +316,7 @@ export default function Inbox() {
     </>
   );
 }
-function EmailReview({ id, folder, refresh }: { id: string; folder: string; refresh: () => void }) {
+function EmailReview({ id, folder, refresh, offlineAvailable }: { id: string; folder: string; refresh: () => void; offlineAvailable: boolean }) {
   const item = useLoad<Email>("inbox/emails/" + id + folder),
     a = useAction(),
     [reply, setReply] = useState<string | null>(null);
@@ -303,6 +324,7 @@ function EmailReview({ id, folder, refresh }: { id: string; folder: string; refr
   const x = item.value,
     text = reply ?? x.draft ?? "",
     c = x.classification;
+  const deterministic = x.draftingMode === "deterministic";
   async function move() {
     if (!x.deletedAt) {
       const unsaved = reply !== null && reply !== (x.draft ?? "");
@@ -356,6 +378,8 @@ function EmailReview({ id, folder, refresh }: { id: string; folder: string; refr
         </div>
       </div>
       <div className="tags">
+        {deterministic && <Badge>Offline · Deterministic</Badge>}
+        {x.draftingMode === "external" && <Badge>External AI</Badge>}
         {x.category && <Badge>{label(x.category)}</Badge>}
         {x.risk && <Badge>{label(x.risk) + " risk"}</Badge>}
         {c && <Badge>{label(c.urgency)}</Badge>}
@@ -369,8 +393,23 @@ function EmailReview({ id, folder, refresh }: { id: string; folder: string; refr
           <p className="muted">{c.requiredAction}</p>
         </>
       )}
-      {x.reason && <p className="note">{x.reason}</p>}
-      {x.evidence && (
+      {deterministic && <p className="note">Draft generated using offline documentation-based mode.</p>}
+      {x.reason && <p className="note">{x.status === "blocked" && offlineAvailable
+        ? "The previous attempt stopped. Retry with local documentation or write a replacement below."
+        : x.reason}</p>}
+      {x.issues?.length ? (
+        <Fold title={"Questions and evidence (" + x.issues.length + ")"}>
+          {x.issues.map((issue, i) => (
+            <div key={i}>
+              <strong>{issue.topic}</strong> <Badge>{label(issue.status)}</Badge>
+              <p>{issue.question}</p>
+              <blockquote>{issue.answer}</blockquote>
+              {issue.escalationId && <a href="#Knowledge">Expert case #{issue.escalationId}</a>}
+              <Sources items={issue.sources} />
+            </div>
+          ))}
+        </Fold>
+      ) : x.evidence && (
         <Fold
           title={
             <>
@@ -396,24 +435,26 @@ function EmailReview({ id, folder, refresh }: { id: string; folder: string; refr
           onClick={() =>
             a.perform(async () => {
               try {
-                await api("inbox/emails/" + id + "/retry", {});
-                a.notify("Drafting retried.");
+                if (text && !confirm("Replace this unsaved reply with an offline draft?")) return;
+                await checkOffline();
+                await api("inbox/emails/" + id + "/retry?mode=offline", {});
+                a.notify("Offline draft ready for review.");
               } finally {
                 refresh();
               }
             })
           }
         >
-          Retry drafting
+          Retry offline
         </button>
       )}
       {!x.deletedAt && !!actions.length && (
         <>
           <label>
-            {x.draft ? (text === x.draft ? "AI draft" : "Human-edited reply") : "Human replacement"}
+            {x.draft ? (text === x.draft ? (deterministic ? "Offline draft" : "AI draft") : "Human-edited reply") : "Human replacement"}
             <textarea
               disabled={a.busy}
-              rows={6}
+              rows={deterministic ? 14 : 6}
               maxLength={12000}
               value={text}
               onChange={(e) => setReply(e.target.value)}

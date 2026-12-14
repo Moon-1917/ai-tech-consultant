@@ -56,6 +56,7 @@ export const knowledge = z
         z.object({
           url: z.string().min(1).max(2000),
           title: z.string().max(500),
+          reference: z.string().optional(),
         }),
       )
       .max(50),
@@ -84,6 +85,15 @@ export const reviewInput = z.discriminatedUnion("action", [
 export type Label = z.infer<typeof classification>;
 export type Draft = z.infer<typeof generation>;
 export type Evidence = z.infer<typeof knowledge>;
+export type DraftMode = "offline" | "live";
+export type Issue = {
+  question: string;
+  topic: string;
+  answer: string;
+  sources: Source[];
+  status: "answered" | "clarify" | "escalated" | "unavailable";
+  escalationId?: string | number;
+};
 export type Source = Evidence["sources"][number];
 export type EmailInput = z.infer<typeof emailInput>;
 export type Review = z.infer<typeof reviewInput>;
@@ -96,6 +106,8 @@ export interface Usage {
   estimatedCostUsd: number | null;
 }
 export interface Email {
+  draftingMode?: "deterministic" | "external";
+  issues?: Issue[];
   failureStatus?: number;
   id: string;
   subject: string;

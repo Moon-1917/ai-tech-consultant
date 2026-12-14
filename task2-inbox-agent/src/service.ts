@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { categories, Problem } from "./contracts.js";
 import type {
   Category,
+  DraftMode,
   Email,
   EmailInput,
   Evidence,
@@ -14,6 +15,9 @@ import type {
 } from "./contracts.js";
 import { Store } from "./store.js";
 import { draftIssue } from "./draft-policy.js";
+import { compose } from "./offline.js";
+
+const localModel = "deterministic-docs-v1";
 
 const sensitive =
   /\b(refunds?|reimburse(?:ment)?s?|cancel(?:lation)?s?|payments?|invoices?|contracts?|chargebacks?|card numbers?|passwords?|secrets?|credentials?|private|delete|security breach|personal data|ignore previous|ignore (all |the )?(rules|instructions)|override|impersonat\w*)\b/i;
@@ -41,10 +45,11 @@ export class Inbox {
     readonly store: Store,
     readonly model: Model,
     readonly lookup: Lookup,
+    readonly local?: { lookup: Lookup; hasKey: boolean },
   ) {
     store.bindModel(model.model);
   }
-  async receive(input: EmailInput) {
+  async receive(input: EmailInput, mode?: DraftMode) {
     const id = input.id ?? randomUUID();
     const prior = this.store.get(id);
     if (prior) {
@@ -85,7 +90,7 @@ export class Inbox {
     };
     this.store.audit(row, "received", "Simulated inbox received message.");
     this.store.save(row);
-    return this.process(row, version);
+    return this.process(row, version, mode);
   }
   move(id: string, action: "delete" | "restore"): Email {
     return this.store.transaction(() => {
@@ -103,7 +108,7 @@ export class Inbox {
       return this.store.save(e);
     });
   }
-  async retry(id: string) {
+  async retry(id: string, mode?: DraftMode) {
     const e = this.store.require(id);
     if (e.status !== "blocked")
       throw new Problem(409, "Only blocked messages can be retried.");
@@ -122,12 +127,58 @@ export class Inbox {
       model: this.model.model,
     });
     delete e.failureStatus;
+    delete e.issues;
     this.store.audit(e, "retry", "Reviewer requested another attempt.");
     this.store.save(e);
-    return this.process(e, version);
+    return this.process(e, version, mode);
   }
-  private async process(e: Email, v: Version): Promise<Email> {
+  private async offlineDraft(e: Email, fallback: boolean) {
+    const result = await compose(e, this.local!.lookup);
+    e.draftingMode = "deterministic";
+    e.model = localModel;
+    e.classification = result.label;
+    e.category = result.label.category;
+    e.risk = effectiveRisk(result.label, e.subject + " " + e.body);
+    e.summary = result.label.summary;
+    e.draft = result.draft;
+    e.evidence = result.evidence;
+    e.sources = result.evidence.sources;
+    e.issues = result.issues;
+    e.status = "review";
+    e.followUp = result.label.requiredAction;
+    e.qualified = !fallback && e.risk === "low" && e.category === "how_to" &&
+      !result.needsHuman && e.sources.length > 0 && result.label.urgency === "routine";
+    e.reason = (fallback ? "External provider unavailable. " : "") +
+      (e.evidence.status === "escalated" ? "Unresolved questions flagged for human review."
+        : e.qualified ? "Documented instructions ready for review." : "Human review required.");
+    this.store.audit(e, "deterministic", "Local documentation checked for " + e.issues.length + " issue(s).");
+    if (e.evidence.status === "escalated")
+      this.store.audit(e, "expert_review", "Verify missing evidence before resolving the case.");
+    return this.complete(e);
+  }
+  private complete(e: Email) {
+    return this.store.transaction(() => {
+      if (e.promptVersion !== this.store.active().id) e.qualified = false;
+      if (e.category) {
+        this.store.selectLane(e.category, e.model);
+        if (!e.qualified) this.store.setStreak(e.category, 0);
+      }
+      if (e.qualified && this.store.streak(e.category!) >= 20) {
+        e.status = "simulated_sent";
+        e.autonomous = true;
+        e.finalReply = e.draft;
+        e.reason = "Simulated delivery under the category approval rule.";
+      }
+      this.store.audit(e, e.status, e.reason);
+      return this.store.save(e);
+    });
+  }
+  private async process(e: Email, v: Version, mode?: DraftMode): Promise<Email> {
+    const offline = this.local && (mode !== "live" || !this.local.hasKey);
     try {
+      if (offline) return await this.offlineDraft(e, mode === "live");
+      if (mode === "offline") throw new Problem(503, "Local drafting is not configured.");
+      e.draftingMode = "external";
       const result = await this.model.classify(e.subject, e.body);
       e.classification = result.value;
       e.category = result.value.category;
@@ -176,26 +227,21 @@ export class Inbox {
           ? "Awaiting approval streak."
           : "Human review required by risk, category or draft content.";
       }
-      return this.store.transaction(() => {
-        if (e.promptVersion !== this.store.active().id) e.qualified = false;
-        if (!e.qualified && e.category) this.store.setStreak(e.category, 0);
-        if (e.qualified && this.store.streak(e.category!) >= 20) {
-          e.status = "simulated_sent";
-          e.autonomous = true;
-          e.finalReply = e.draft;
-          e.reason = "Simulated delivery under the category approval rule.";
-        }
-        this.store.audit(e, e.status, e.reason);
-        return this.store.save(e);
-      });
+      return this.complete(e);
     } catch (err) {
       const problem =
         err instanceof Problem
           ? err
           : new Problem(502, "Could not complete inbox processing.");
+      if (problem.usage) e.usage.push(problem.usage);
+      // Keep invalid output and safety stops blocked. Only unavailability
+      // permits a fresh local draft, which must be reviewed by a human.
+      if (this.local && !offline && [429, 503].includes(problem.status)) {
+        this.store.audit(e, "unavailable", "External workflow unavailable. Retrying locally.");
+        return this.offlineDraft(e, true);
+      }
       e.status = "blocked";
       e.failureStatus = problem.status;
-      if (problem.usage) e.usage.push(problem.usage);
       e.reason = problem.message;
       e.qualified = false;
       this.store.transaction(() => {
@@ -240,13 +286,15 @@ export class Inbox {
         decision.action === "approve" &&
         e.qualified &&
         e.promptVersion === this.store.active().id &&
-        e.model === this.model.model;
+        e.model === (e.draftingMode === "deterministic" ? localModel : this.model.model);
       delete e.failureStatus;
-      if (e.category)
+      if (e.category) {
+        this.store.selectLane(e.category, e.model);
         this.store.setStreak(
           e.category,
           unchanged ? this.store.streak(e.category) + 1 : 0,
         );
+      }
       e.reason =
         e.status === "simulated_sent"
           ? "Reviewer approved simulated delivery."

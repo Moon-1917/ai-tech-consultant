@@ -33,11 +33,19 @@ With the default local data directory populated, reproduce this measurement from
 
 ### Deterministic tests
 
-The December 13 offline run passed 178 tests with zero failures. Shared and HTTP integration accounted for 27, Knowledge 87, Inbox 37 and Meetings 27. Both TypeScript builds passed. Run `python start.py --setup-only` followed by `python verify.py`. Verification strips provider keys and rebuilds the inbox. Starlette warns about the test client and Node marks SQLite experimental.
+The December 14 offline run passed 273 tests with zero failures and no reported skips: shared and HTTP integration 55, Knowledge Brain 94, Inbox Agent 45, and Meeting-to-Scope 79. The Inbox TypeScript build, frontend type check and Vite production build passed. Run `python start.py --setup-only` followed by `python verify.py`. Verification strips provider credentials and rebuilds the inbox. Starlette warns about the test client and Node marks SQLite experimental.
 
 The integration test starts the three services on loopback ports with temporary databases. A question first becomes an escalation. An expert approves an answer. The inbox and meeting services then receive the same citation over the Knowledge API. The test edits a draft, restarts the inbox and checks that the final reply survived. It also checks that a duplicate send fails and that a proposal download requires review and approval. The model transports in this test are fixtures.
 
 Other tests exercise invalid JSON, missing credentials, invalid source references, a deleted article, an interrupted sync, overlapping transcripts, changed requirements, stale approvals and the boundary between the twentieth human send and the next eligible simulated send. None of these tests measures the quality of a live model.
+
+### Offline Inbox demonstration · 14 December
+
+A deterministic HTTP run used a private copy of the local Knowledge Brain database and no provider credentials. One synthetic email reproduced the four screenshot topics: plan upgrade, payment failure, membership activation and profile visibility. The Inbox returned a deterministic draft for human review, four documented issue responses and seven source URLs. This verifies the local application path and citation metadata; it is not a Gemini or Claude generation result.
+
+A separate 67-case HTTP rubric run is recorded in [offline-results.json](evaluation/offline-results.json). It is a rule-based diagnostic, not a model evaluation: query 4/24, chat 4/24, Inbox 2/21 and Meetings 9/22 cases met every configured assertion. The Inbox assertions confirmed a draft, offline mode, source trace and review gate in all 21 cases, while category, risk and topical checks remain incomplete. These misses are open quality work and must not be described as passing model evaluations.
+
+The supplied master prompt also asks for ChromaDB retrieval. No ChromaDB collection exists in the checkout or configured data folder; this version reuses SQLite chunks and the measured TF–IDF/SVD hybrid index. ChromaDB integration remains incomplete. No new collection was created over the saved corpus.
 
 ## Model benchmark plan
 

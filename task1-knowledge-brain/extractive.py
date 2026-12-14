@@ -46,6 +46,18 @@ SECTIONS = {
              ("create new membership plans", "navigate to the admin")],
     "assign": [("quick edit.*members", "quick edit section"), ("quick edit.*members", "membership plan displays all membership plans")],
     "member": [("upgrades.*members perspective", "members can change their own")],
+    "free": [("membership plans.*sign ups", "account type select"),
+             ("membership plans.*sign ups", "selecting the free option")],
+    "billing_issue": [("transaction history", "unsuccessful transactions require manual follow"),
+                      ("member signups errors", "an error message displaying the payment gateway response")],
+    "visibility": [("member search result issues", "require complete profiles setting"),
+                   ("listing is not public", "member is in a non searchable membership plan")],
+    "activation": [("setup upgrade downgrade options", "account status after the upgrade"),
+                   ("manually approve new member signups", "account status as")],
+    "status": [("upgrades.*members perspective", "members can see their invoices")],
+    "subscriptions": [("finance search subscriptions", "filters to search and edit subscriptions"),
+                      ("edit update subscriptions", "subscriptions must be edited individually")],
+    "profile": [("design settings member profile pages", "modify the layout of member profile pages")],
     "price": [("membership plans.*sign ups", "this article covers"),
               ("membership plans.*sign ups", "monthly price entering"),
               ("membership plans.*sign ups", "yearly price members"),
@@ -71,6 +83,41 @@ configure managed manage own myself please want need would like available option
 def intent(question):
     q = normalize(question)
     terms = set(q.split()) - COMMON
+    # Only match a single documented goal. Unexpected qualifiers must not be
+    # ignored, especially when a customer asks for their own payment outcome.
+    focus = terms - {"member", "members", "their", "my", "should", "when", "why", "happens",
+                     "there", "any", "after", "before", "being", "be", "one", "make", "those",
+                     "that", "this", "these", "them", "if", "using", "and", "or"}
+    if focus & {"membership", "plan", "plans"} and "free" in focus and focus <= {
+            "membership", "plan", "plans", "free", "type", "account"}:
+        return "free"
+    if focus & {"payments", "payment", "billing", "transaction", "transactions"} and focus & {
+            "failed", "failing", "failures", "failure", "fails", "fail", "declined", "unsuccessful"} and focus <= {
+            "payments", "payment", "billing", "transaction", "transactions", "failed", "failing", "failures",
+            "failure", "fails", "fail", "declined", "unsuccessful", "troubleshoot", "fix", "signup", "during",
+            "upgrade", "membership", "plan", "checkout", "issues", "issue", "error", "errors"}:
+        return "billing_issue"
+    if focus & {"profile", "listing", "listings", "profiles"} and focus & {
+            "missing", "visible", "appear", "appearing", "show", "showing", "hidden", "visibility", "public"} and focus <= {
+            "business", "profile", "listing", "listings", "profiles", "search", "directory", "results",
+            "missing", "visible", "appear", "appearing", "show", "showing", "hidden", "visibility",
+            "public", "not", "isn", "t", "doesn", "find", "website", "site", "reasons", "troubleshoot"}:
+        return "visibility"
+    if focus & {"membership", "account", "plan"} and focus & {"activated", "activation", "active", "approval", "activate"} and focus <= {
+            "membership", "account", "plan", "activated", "activation", "active", "approval", "activate", "automatically",
+            "payment", "upgrade", "upgrading", "signup", "successful", "require", "required", "automatic", "manual",
+            "immediately", "confirmed", "paid", "become", "will", "an"} and not re.search(r"\b(?:was|has|did|is my|will my)\b", q):
+        return "activation"
+    if focus & {"check", "view", "see", "verify"} and focus & {"payment", "payments", "billing", "invoices", "membership"} and focus <= {
+            "payment", "payments", "billing", "invoices", "membership", "history", "status", "plan", "upgrade",
+            "check", "view", "see", "verify", "details", "current", "dashboard"}:
+        return "status"
+    if focus == {"subscriptions"} and re.search(r"\b(?:manage|update|edit)\b", q):
+        return "subscriptions"
+    if focus & {"listing","listings","profiles","profile"} and focus <= {
+            "customize","customise","business","profile","profiles","listing","listings","layout","design","pages"} and re.search(
+            r"\b(?:customize|customise|layout|design)\b", q):
+        return "profile"
     if not terms and "brilliant directories" in q:
         return "product" if re.search(r"\b(what|about)\b", q) else None
     if terms == {"build"} and "brilliant directories" in q:
@@ -86,7 +133,8 @@ def intent(question):
             return None
         if terms & {"assigned","assign","reassign","another","move"} or "member s" in q:
             return "assign"
-        if "as a member" in q or "my own" in q or "member dashboard" in q or (terms & {"upgrade","downgrade"} and "my" in q):
+        if "as a member" in q or "my own" in q or "member dashboard" in q or (
+                terms & {"upgrade","downgrade"} and ("my" in q or "their" in q)):
             return "member"
         if re.search(r"\b(create|add|new)\b", q):
             return "create"
@@ -186,6 +234,45 @@ def extract(question, evidence):
                      span(0, r"4\. (An Order Summary .*?current plan\.)")]
             result = numbered(steps, span(0,r"(The Change Membership Plan button only appears .*?set up)"),
                               span(0,r"(How the amount is calculated [^.]+\.)"))
+        elif topic == "free":
+            result = numbered([span(0, r"1\. (Account Type Select whether this membership plan .*?)(?: The claim option|\.)")
+                               .replace("Type Select", "Type — Select"),
+                               span(1, r"(selecting the [\"‘“]?Free[\"’”]? option [^.]+paid membership plans\.)").capitalize()],
+                              by_section[0]["title"])
+        elif topic == "billing_issue":
+            result = "\n".join([
+                "For an unsuccessful invoice payment",
+                span(0, r"(Since the billing system attempts .*?unsuccessful transactions require manual follow-up\.)"),
+                "For a paid signup",
+                span(1, r"(If a person enters incorrect credit card information .*?payment gateway response will appear):") + ".",
+                "A loading screen alone does not establish a charge or a decline. "
+                "Please provide the time and any error message for review, without card details."
+            ])
+        elif topic == "visibility":
+            result = numbered([
+                span(0, r"(the member itself may not be active .*?not searchable):").capitalize() + ".",
+                span(1, r"(It is important to check the Finance .*?searchable):") + ".",
+                span(0, r"(Another possible setting .*?Require Complete Profiles setting\. When this setting is enabled, [^.]+\.)")
+            ], "Possible causes to check with the directory administrator")
+        elif topic == "activation":
+            result = "\n".join([
+                "After an upgrade, the plan setting determines the account status.",
+                *[span(0, rf"({label} Member [^.]+\.)").replace(" Member ", " — Member ", 1)
+                  for label in ("Active Account", "Inactive Account", "Same Status Before Upgrading", "On Hold, Requires Admin Approval")],
+                "For a new signup, manual approval can also be configured per plan.",
+                span(1, r"(When this option is chosen, if members sign up, [^.]+manually approves them\.)"),
+                "The directory administrator can confirm which setting applies to your plan."
+            ])
+        elif topic == "status":
+            result = numbered([span(0, r"5\. (A success message appears when the plan change is processed):") + ".",
+                               span(0, r"6\. (The member.s dashboard shows the new plan\.)"),
+                               span(0, r"7\. (Members can see their invoices .*?Members tab\)\.)")],
+                              "For a membership change")
+        elif topic == "subscriptions":
+            result = "\n".join([span(0, r"(The Search Subscriptions page provides .*?admin area of a site\.)"),
+                                span(1, r"(Currently, subscriptions must be edited individually .*?currently available\.)")])
+        elif topic == "profile":
+            result = span(0, r"(This article reviews .*?To edit these settings navigate to .*?Profile Pages\s*\.)")
         elif topic == "price":
             region = span(0,r"tab \(1\) of (Finance .*?Edit)\s*:")
             tab = span(0,r'available in the ["‘“]([^"’”]+)["’”] tab')

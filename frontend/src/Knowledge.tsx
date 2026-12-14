@@ -1,11 +1,9 @@
 import { useEffect, useState } from "react";
+import KnowledgeChat from "./KnowledgeChat";
 import {
-  ArrowUpRight,
   BookOpen,
   CheckCircle,
-  MessageSquare,
   RotateCcw,
-  Search,
   Trash2,
   Users,
   History,
@@ -21,7 +19,6 @@ import {
   Problem,
   Refresh,
   Sources,
-  Source,
   Settings,
   Sync,
   useAction,
@@ -40,12 +37,12 @@ type Case = {
   deleted_at?: string | null;
   evidence: unknown[];
 };
-function Experts({ version, changed }: { version: number; changed: () => void }) {
+function Experts() {
   const [deleted, setDeleted] = useState(false);
   const [n, update] = useState(0),
     { value, error, loading } = useLoad<Case[]>(
       "knowledge/escalations" + (deleted ? "?deleted=true" : ""),
-      n + version,
+      n,
     );
   return (
     <section className="panel">
@@ -76,10 +73,7 @@ function Experts({ version, changed }: { version: number; changed: () => void })
         <Expert
           key={c.id + "-" + c.version + "-" + c.status}
           item={c}
-          refresh={() => {
-            update((v) => v + 1);
-            changed();
-          }}
+          refresh={() => update((v) => v + 1)}
         />
       ))}
     </section>
@@ -342,31 +336,11 @@ function Inventory({ settings }: { settings?: Settings }) {
     </>
   );
 }
-const answerTypes: Record<string, string> = {
-  GROUNDED_GENERATED_ANSWER: "Documentation answer",
-  APPROVED_EXPERT_ANSWER: "Approved expert guidance",
-  OFFLINE_EXTRACTIVE_ANSWER: "Offline evidence-based answer",
-  PARTIAL_SUPPORTED_ANSWER: "Partial documentation answer",
-  CLARIFICATION_REQUIRED: "Clarification needed",
-  EXPERT_REVIEW_REQUIRED: "Expert review required",
-};
 export default function Knowledge({ settings }: { settings?: Settings }) {
-  const [mode, setMode] = useState("offline");
-  const [q, setQ] = useState(""),
-    [n, update] = useState(0);
-  const [result, setResult] = useState<{
-      answer: string;
-      answer_type: string;
-      reason_code?: string;
-      status: string;
-      sources: Source[];
-      escalation_id?: number;
-    }>(),
-    [tab, setTab] = useState("Ask");
-  const action = useAction();
+  const [tab, setTab] = useState("Ask");
   return (
     <>
-      <div className="tabs">
+      <div className="tabs" role="group" aria-label="Knowledge views">
         {["Ask", "Sources", "Expert review"].map((t) => (
           <button aria-pressed={t === tab} onClick={() => setTab(t)} key={t}>
             {t}
@@ -374,119 +348,14 @@ export default function Knowledge({ settings }: { settings?: Settings }) {
         ))}
       </div>
       {tab === "Ask" && (
-        <section className="panel ask">
-          <h2>
-            <MessageSquare />
-            Ask a product question
-          </h2>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              action.perform(async () => {
-                setResult(undefined);
-                const response = await api<NonNullable<typeof result>>("knowledge/query", {
-                  question: q,
-                  mode,
-                });
-                setResult(response);
-                update(n + 1);
-                if (response.escalation_id)
-                  action.notify("Expert review needed · Case #" + response.escalation_id, "warn");
-              });
-            }}
-          >
-            <label>
-              Question
-              <textarea
-                required
-                maxLength={5000}
-                rows={4}
-                disabled={action.busy}
-                value={q}
-                onChange={(e) => {
-                  setQ(e.target.value);
-                  setResult(undefined);
-                }}
-                placeholder="How do I change a membership plan?"
-              />
-            </label>
-            <label className="inline">
-              Answer mode
-              <select
-                disabled={action.busy}
-                value={mode}
-                onChange={(e) => {
-                  setMode(e.target.value);
-                  setResult(undefined);
-                }}
-              >
-                <option value="offline">Offline evidence</option>
-                <option value="auto">Configured model + fallback</option>
-              </select>
-            </label>
-            <div className="actions">
-              <button className="primary" disabled={action.busy || !q.trim()}>
-                <Search size={16} />
-                {action.busy ? "Searching…" : "Ask Knowledge Brain"}
-              </button>
-              <small>
-                {mode === "offline"
-                  ? "Searches local documentation and reviewed images. No model charges."
-                  : "Uses the configured provider when available. Charges may apply."}
-              </small>
-            </div>
-          </form>
-          <Problem text={action.error} />
-          {action.busy && <Loading>Checking indexed sources and expert answers…</Loading>}
-          {result && (
-            <div className="answer" aria-live="polite">
-              <div className="tags">
-                <Badge>{answerTypes[result.answer_type] ?? label(result.status)}</Badge>
-                {result.sources.some((s) => s.evidence_type === "image") && (
-                  <Badge tone="good">Image-supported answer</Badge>
-                )}
-              </div>
-              <p>{result.answer}</p>
-              {result.reason_code && <small>Diagnostic · {result.reason_code}</small>}
-              {result.answer_type === "CLARIFICATION_REQUIRED" &&
-                result.answer.includes("assigning a different plan") && (
-                  <div className="actions">
-                    {[
-                      "As an administrator, how do I edit a membership plan?",
-                      "How do I change a member's assigned plan?",
-                      "As a member, how do I upgrade my membership plan?",
-                    ].map((choice) => (
-                      <button
-                        key={choice}
-                        onClick={() => {
-                          setQ(choice);
-                          setResult(undefined);
-                          document.querySelector<HTMLTextAreaElement>(".ask textarea")?.focus();
-                        }}
-                      >
-                        {choice}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              {!!result.sources.length && (
-                <>
-                  <h3>Supporting sources</h3>
-                  <Sources items={result.sources} />
-                </>
-              )}
-              {result.escalation_id && (
-                <button onClick={() => setTab("Expert review")}>
-                  View expert queue · #{result.escalation_id}
-                  <ArrowUpRight size={16} />
-                </button>
-              )}
-            </div>
-          )}
-        </section>
+        <KnowledgeChat
+          settings={settings}
+          showSources={() => setTab("Sources")}
+          showExperts={() => setTab("Expert review")}
+        />
       )}
       {tab === "Sources" && <Inventory settings={settings} />}
-      {tab === "Expert review" && <Experts version={n} changed={() => setResult(undefined)} />}
+      {tab === "Expert review" && <Experts />}
     </>
   );
 }

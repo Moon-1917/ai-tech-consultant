@@ -415,7 +415,7 @@ function Overview({ settings, epoch }: { settings?: Settings; epoch: number }) {
         <div>
           <Badge tone={settings?.configured ? "good" : "neutral"}>
             {settings?.configured && <CheckCheck size={15} />}
-            {settings ? (settings.configured ? "Key configured" : "Key required") : "Checking settings"}
+            {settings ? (settings.configured ? "Key configured" : "Offline available") : "Checking settings"}
           </Badge>
         </div>
       </section>

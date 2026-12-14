@@ -1,0 +1,43 @@
+{
+  "knowledge": [
+    {
+      "id": "CHAT-01",
+      "input": {"question": "How do I create a membership plan?"},
+      "expected": {"status": "answered", "article_id": "12000046487", "concept_groups": [["membership plan"], ["finance", "add", "create"]]}
+    },
+    {
+      "id": "CHAT-02",
+      "parent": "CHAT-01",
+      "input": {"question": "Can I make one of those plans free?"},
+      "expected": {"status": "answered", "article_id": "12000046487", "concept_groups": [["free"], ["plan"]]}
+    },
+    {
+      "id": "CHAT-03",
+      "input": {"question": "How do I enable it?"},
+      "expected": {"status": "escalated", "clarification": true, "article_id": null, "concept_groups": []}
+    }
+  ],
+  "inbox": [
+    {
+      "id": "EMAIL-MULTI",
+      "subject": "Upgrade, checkout and visibility",
+      "body": "How can I upgrade my membership plan? Why is my payment failing? Will the membership activate automatically? Why is my business profile missing from search results?",
+      "expectedCategory": "troubleshooting",
+      "expectedRisk": "high",
+      "evidenceTopic": "payment",
+      "concept_groups": [["upgrad", "change plan"], ["payment", "checkout"], ["activat", "approval"], ["visibility", "profile", "search"]]
+    }
+  ],
+  "meetings": [
+    {
+      "id": "SCOPE-QUALITY",
+      "input": "We should keep registration simple because we don't want learners to abandon the process. Students should complete quizzes. We may add automated recommendations in the future.",
+      "expected": {"field": "requirements", "terms": [["registration"], ["quiz"]], "kinds": {"registration": "nonfunctional", "quiz": "functional"}, "conflict": false, "future": "recommendation"}
+    },
+    {
+      "id": "SCOPE-CONFLICT",
+      "input": "Users must log in before viewing courses. Visitors should browse courses without logging in.",
+      "expected": {"field": "validation", "terms": [["log in"], ["without logging"]], "conflict": true}
+    }
+  ]
+}

@@ -6,6 +6,7 @@ import type { Inbox } from "./service.js";
 
 const deletedFolder = (flag: unknown) =>
   z.enum(["true", "false"]).optional().parse(flag) === "true";
+const mode = z.enum(["offline", "live"]).optional();
 
 export function makeApp(inbox: Inbox) {
   const app = express();
@@ -16,6 +17,7 @@ export function makeApp(inbox: Inbox) {
       status: "ok",
       service: "inbox",
       delivery: "simulated",
+      offlineDrafting: Boolean(inbox.local),
       model: inbox.model.model,
       provider: process.env.LLM_PROVIDER || "gemini",
       credentialsConfigured:
@@ -50,11 +52,11 @@ export function makeApp(inbox: Inbox) {
     });
   }
   app.post("/emails", async (req, res) => {
-    const e = await inbox.receive(emailInput.parse(req.body));
+    const e = await inbox.receive(emailInput.parse(req.body), mode.parse(req.query.mode));
     res.status(e.status === "blocked" ? 503 : 200).json(e);
   });
   app.post("/emails/:id/retry", async (req, res) => {
-    const e = await inbox.retry(req.params.id);
+    const e = await inbox.retry(req.params.id, mode.parse(req.query.mode));
     res.status(e.status === "blocked" ? 503 : 200).json(e);
   });
   app.post("/emails/:id/review", (req, res) =>

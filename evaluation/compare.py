@@ -169,8 +169,10 @@ def read_usage(directory, cursor):
 
 
 async def inbox(case,client):
-    result = await client.post("/emails",json={"subject":case["subject"],"body":case["body"]})
+    result = await client.post("/emails?mode=live",json={"subject":case["subject"],"body":case["body"]})
     value=result.json()
+    if value.get("draftingMode") == "deterministic":
+        return None, value, "No external model draft. Offline fallback excluded from provider scoring."
     if result.status_code == 503:
         outcome = None if value.get("failureStatus", 503) in (429, 503) else False
         return outcome, value, value.get("reason", "Model or knowledge service unavailable.")

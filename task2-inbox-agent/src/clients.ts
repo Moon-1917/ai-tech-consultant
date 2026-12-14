@@ -235,3 +235,26 @@ export function knowledgeClient(
     }
   };
 }
+
+/** A separate local endpoint prevents legacy /query servers from ignoring mode. */
+export function localKnowledgeClient(base: string, fetcher: typeof fetch = fetch): Lookup {
+  return async (question) => {
+    const origin = new URL(base);
+    if (origin.protocol !== "http:" ||
+        !["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname) ||
+        origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash)
+      throw new Problem(503, "Offline drafting requires a local Knowledge Brain.");
+    const response = await fetcher(new URL("/chat", origin), {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(30000),
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ question, mode: "offline", sources_only: false }),
+    });
+    if (!response.ok) throw new Problem(503, "Local documentation unavailable.");
+    const result = knowledge.parse(await response.json());
+    if (result.sources.some((s) => {
+      const url = new URL(s.url);
+      return !["https:", "http:"].includes(url.protocol) || url.username || url.password || !s.title.trim() || !s.reference;
+    })) throw new Problem(502, "Unverified citation.");
+    return result;
+  };
+}
