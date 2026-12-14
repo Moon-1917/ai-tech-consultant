@@ -204,11 +204,6 @@ function App() {
               </button>
             )}
           </div>
-          {settings.value?.public_demo && (
-            <aside className="public-demo-notice" role="note">
-              Public offline demo · Anyone with this link can use and change shared demo records. Do not enter personal or confidential data. Records may reset when the free host restarts. No paid model credentials are deployed.
-            </aside>
-          )}
           <Problem text={settings.error} />
           {page.name === "Overview" ? (
             <Overview epoch={epoch} settings={settings.value} />
