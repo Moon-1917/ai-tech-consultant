@@ -387,6 +387,63 @@ describe("isolated inbox workflows", () => {
     expect(store.active().id).toBe(1);
   });
 });
+describe("reversible mailbox deletion", () => {
+  it("hides a draft without counting an approval or permitting delivery", async () => {
+    const { inbox, store, model } = setup();
+    store.setStreak("how_to", 19);
+    const input = { ...email, id: "reserved" };
+    const e = await inbox.receive(input);
+    const deleted = inbox.move(e.id, "delete");
+    expect(deleted.deletedAt).toBeTruthy();
+    expect(deleted.status).toBe("review");
+    expect(store.list()).toEqual([]);
+    expect(store.list(true)).toEqual([deleted]);
+    expect(() => inbox.review(e.id, { action: "approve" })).toThrow();
+    expect(() => inbox.move(e.id, "delete")).toThrow();
+    await expect(inbox.receive(input)).rejects.toMatchObject({ status: 409 });
+    expect(model.classify).toHaveBeenCalledTimes(1);
+    const restored = inbox.move(e.id, "restore");
+    expect(store.list(true)).toEqual([]);
+    expect(restored.deletedAt).toBeUndefined();
+    expect(restored.draft).toEqual(e.draft);
+    expect(restored.evidence).toEqual(e.evidence);
+    expect(restored.history.slice(0, -2)).toEqual(e.history);
+    expect(restored.history.slice(-2).map((h) => h.action)).toEqual([
+      "delete",
+      "restore",
+    ]);
+    expect(restored.finalReply).toBeNull();
+    expect(store.streak("how_to")).toBe(19);
+    inbox.review(e.id, { action: "approve" });
+    expect(store.streak("how_to")).toBe(20);
+  });
+  it("protects in-flight email and excludes blocked trash from retries", async () => {
+    const { inbox, model } = setup();
+    model.classify.mockRejectedValueOnce(new Problem(503, "Test outage."));
+    const pending = inbox.receive({ ...email, id: "busy" });
+    expect(() => inbox.move("busy", "delete")).toThrow("processing");
+    expect((await pending).status).toBe("blocked");
+    inbox.move("busy", "delete");
+    await expect(inbox.retry("busy")).rejects.toMatchObject({ status: 404 });
+    expect(model.classify).toHaveBeenCalledTimes(1);
+    expect(inbox.move("busy", "restore").status).toBe("blocked");
+    expect((await inbox.retry("busy")).status).toBe("review");
+  });
+  it("retains the original delivery decision and omits trash from feedback", async () => {
+    const { inbox, model } = setup();
+    const row = await inbox.receive(email);
+    const sent = inbox.review(row.id, { action: "edit", reply: "Settings?" });
+    inbox.move(row.id, "delete");
+    expect(() => inbox.candidate()).toThrow("No new approved edits");
+    const restored = inbox.move(row.id, "restore");
+    expect(restored.status).toBe("simulated_sent");
+    expect(restored.finalReply).toBe(sent.finalReply);
+    expect(() => inbox.review(row.id, { action: "approve" })).toThrow();
+    expect(model.draft).toHaveBeenCalledTimes(1);
+    expect(inbox.candidate().feedbackIds).toEqual([row.id]);
+  });
+});
+
 describe("Claude SDK and Knowledge Brain contract", () => {
   it("requires credentials before touching the network", async () => {
     const send = vi.fn();
@@ -508,6 +565,19 @@ describe("Claude SDK and Knowledge Brain contract", () => {
         (await post("/emails/" + e.id + "/review", { action: "approve" }))
           .status,
       ).toBe(409);
+      const path = "/emails/" + e.id;
+      expect((await post(path + "/delete", { permanent: true })).status).toBe(
+        422,
+      );
+      expect((await post(path + "/delete", {})).status).toBe(200);
+      expect(await (await fetch(url + "/emails")).json()).toEqual([]);
+      expect((await fetch(url + path)).status).toBe(404);
+      expect((await fetch(url + path + "?deleted=true")).status).toBe(200);
+      const deleted = await fetch(url + "/emails?deleted=true&category=how_to");
+      expect(await deleted.json()).toMatchObject([{ id: e.id }]);
+      expect((await post(path + "/restore", {})).status).toBe(200);
+      expect((await fetch(url + path)).status).toBe(200);
+      expect((await fetch(url + path + "?deleted=true")).status).toBe(404);
     } finally {
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));

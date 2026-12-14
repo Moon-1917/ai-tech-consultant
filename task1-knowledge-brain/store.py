@@ -59,6 +59,9 @@ def initialize():
         CREATE TABLE IF NOT EXISTS approvals(
             case_id INTEGER REFERENCES escalations(id), version INTEGER, question TEXT,
             answer TEXT, approved_at TEXT, PRIMARY KEY(case_id,version));
+        CREATE TABLE IF NOT EXISTS expert_trash(
+            case_id INTEGER PRIMARY KEY REFERENCES escalations(id), deleted_at TEXT,
+            visible_url TEXT REFERENCES articles(url));
         CREATE TABLE IF NOT EXISTS corpus(version INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS article_fetch(
             url TEXT PRIMARY KEY REFERENCES articles(url), citation_url TEXT NOT NULL,
@@ -98,7 +101,9 @@ def record_issue(question: str, evidence: list[dict], reason: str) -> int:
         # cases. Keep the original evidence, wording and any draft intact.
         db.execute("BEGIN IMMEDIATE")
         unresolved = db.execute(
-            """SELECT id,question FROM escalations WHERE status IN ('open','draft')
+            """SELECT id,question FROM escalations e
+               LEFT JOIN expert_trash t ON t.case_id=e.id
+               WHERE t.deleted_at IS NULL AND status IN ('open','draft')
                ORDER BY status='draft' DESC, id DESC"""
         )
         for case in unresolved:
@@ -132,12 +137,43 @@ def replace_chunks(db, url, sections):
     db.execute("UPDATE corpus SET version=version+1")
 
 
+class DeletedCase(Exception):
+    """A stale form must not change an answer after deletion."""
+
+
+def set_deleted(case_id: int, deleted: bool):
+    """Hide the case and its active citation together. Keep every signed version."""
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""SELECT e.status,t.deleted_at,t.visible_url FROM escalations e
+                            LEFT JOIN expert_trash t ON t.case_id=e.id WHERE e.id=?""", (case_id,)).fetchone()
+        if not row:
+            raise KeyError(case_id)
+        if bool(row["deleted_at"]) != deleted:
+            source = f"expert:{case_id}"
+            if deleted:
+                # A saved draft may have an earlier published version. Never
+                # publish its edited text or revive superseded versions on restore.
+                db.execute("""INSERT INTO expert_trash(case_id,deleted_at,visible_url)
+                            VALUES(?,?,(SELECT url FROM articles WHERE source=? AND active=1))
+                            ON CONFLICT(case_id) DO UPDATE SET deleted_at=excluded.deleted_at,
+                            visible_url=excluded.visible_url""", (case_id, now(), source))
+                db.execute("UPDATE articles SET active=0 WHERE source=? AND active=1", (source,))
+            else:
+                db.execute("UPDATE articles SET active=1 WHERE source=? AND url=?", (source, row["visible_url"]))
+                db.execute("UPDATE expert_trash SET deleted_at=NULL WHERE case_id=?", (case_id,))
+            db.execute("UPDATE corpus SET version=version+1")
+        return {"id": case_id, "deleted": deleted, "status": row["status"]}
+
+
 def resolve(case_id: int, answer: str, approved: bool):
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         case = db.execute("SELECT * FROM escalations WHERE id=?", (case_id,)).fetchone()
         if not case:
             raise KeyError(case_id)
+        if db.execute("SELECT 1 FROM expert_trash WHERE case_id=? AND deleted_at IS NOT NULL", (case_id,)).fetchone():
+            raise DeletedCase
         version = case["version"]
         status = "approved" if approved else "draft"
         if case["status"] == status and case["answer"] == answer:

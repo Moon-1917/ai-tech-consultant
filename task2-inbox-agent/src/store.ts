@@ -71,9 +71,10 @@ export class Store {
     const row = this.db.prepare("SELECT data FROM emails WHERE id=?").get(id);
     return row ? (JSON.parse(String(row.data)) as Email) : undefined;
   }
-  require(id: string) {
+  require(id: string, deleted = false) {
     const e = this.get(id);
-    if (!e) throw new Problem(404, "Email not found.");
+    if (!e || Boolean(e.deletedAt) !== deleted)
+      throw new Problem(404, "Email not found in this folder.");
     return e;
   }
   save(e: Email) {
@@ -83,11 +84,12 @@ export class Store {
       .run(e.id, JSON.stringify(e));
     return e;
   }
-  list(): Email[] {
+  list(deleted = false): Email[] {
     return this.db
       .prepare("SELECT data FROM emails ORDER BY rowid DESC")
       .all()
-      .map((r) => JSON.parse(String(r.data)) as Email);
+      .map((r) => JSON.parse(String(r.data)) as Email)
+      .filter((e) => Boolean(e.deletedAt) === deleted);
   }
   audit(e: Email, action: string, detail: string) {
     e.history.push({ at: new Date().toISOString(), action, detail });

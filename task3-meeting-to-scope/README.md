@@ -1,11 +1,12 @@
 # Meeting to Scope
 
-A consultant saves each transcript under a project name. Using the same name creates the next project version. Text files imported through the desk use the same intake endpoint. Open the service's `/docs` for the request and response schemas.
+Choose **New project** for the first meeting or **Existing project** for the next version. The list uses exact, case-sensitive project names. Version 1 has no prior scope. Later versions require a completed draft from the preceding version in the same project. The latest human approval is a separate baseline for quotations. A working draft is never treated as approval. Open the service's `/docs` for the request and response schemas.
 
 | Operation | API |
 |---|---|
-| Save a transcript | `POST /meetings` with `project`, `title` and `transcript` |
-| Read the project queue | `GET /meetings` |
+| Save a transcript | `POST /meetings` with `project`, `title` and `transcript`. Pass `expected_version` to reject a stale project selection with HTTP 409 before saving. |
+| Read the project queue | `GET /meetings` or `GET /meetings?include_deleted=true` to include deleted summaries |
+| Move a meeting to Deleted or restore it | `POST /meetings/{id}/delete` or `POST /meetings/{id}/restore` with the current `revision`. Processing meetings are locked. The transcript, scope and all signed history stay intact. |
 | Generate a draft or retry an unsuccessful attempt | `POST /meetings/{id}/process` |
 | Read progress, evidence, document and review history | `GET /meetings/{id}` |
 | Edit or change review status | `POST /meetings/{id}/review` with current `revision`, `action`, and optional `note`. An `edit` also takes the complete `document`. |
@@ -28,7 +29,7 @@ For a small synthetic example use the two market transcripts in `fixtures/`. A s
 ### Six stages
 
 1. Read speaker turns, sentences, lists and explicit request phrases. Keep original quotations. The live analyst instead uses overlapping transcript chunks. Transcripts can contain up to 240,000 characters.
-2. Build the scope from current requests and the preceding working version. Keep unchanged IDs and require transcript evidence for new, modified and removed work. Unclear targets become questions. The offline path refuses empty scopes, overlong passages and more than 40 active requirements. Recheck speaker attribution, negation, compound requests and inferred acceptance checks before approval.
+2. Build the scope from current requests and the preceding working version. Keep unchanged IDs and require transcript evidence for new, modified and removed work. Unclear targets become questions. Offline processing accepts up to 40 new requirements per meeting and 120 active requirements across meetings. A larger working scope than the 40-item live response limit must stay offline. Recheck speaker attribution, negation, compound requests and inferred acceptance checks before approval.
 3. For offline processing, send only the individual requirement description to the local Knowledge Brain endpoint `POST /evidence/offline`. It reads the existing index without running a provider or writing private meeting text into the expert queue. The service rejects external hosts and disables redirects and environment proxies. A current, supported procedure may justify configuration. Related passages are leads for reviewers. Missing evidence requires discovery. A missing or outdated Brain service stops processing safely.
 4. Estimate person-hours. For simple verified settings, allow 2–5 hours to configure and test. Other work allows 2–4 hours for discovery plus 6–12 hours for conditional implementation and testing. Complex items allow 4–8 plus 12–28 hours. Totals include the conditional work. These rules assume sample data, access and a review cycle. They are provisional planning ranges and need confirmation after discovery. Check shared work for double counting.
 5. Compare with the preceding version and separately flag new or changed requirements against the latest approved version. Preserve compatible estimates for unchanged tasks. Omission alone cannot withdraw a requirement. Flagged items require separate quotation and human review. The displayed subtotal covers entire flagged tasks, including modified work. It is included in the total.
@@ -39,6 +40,18 @@ For a small synthetic example use the two market transcripts in `fixtures/`. A s
 Retry the **same** meeting. A failed attempt retains its stage and a sanitized error. Failures from older versions may lack stage or field details. A live retry can reuse validated analyst, scope, estimate and validation handoffs stored privately in SQLite when their inputs, prompt, schema, model and provider match. The documentation step rechecks current sources. Checkpoints clear after a successful draft. Offline retries recompute locally and never use live checkpoints. The lease prevents competing attempts and expires after 30 minutes without progress. Failed attempts stay in history.
 
 The Gemini adapter distinguishes malformed response envelopes, invalid JSON and schema violations. Validation errors report trusted field paths and error categories only. The scope contract requires arrays, nonblank text, exact enum types and IDs such as `R-1`. Equivalent spellings such as `R1` and `non-functional` are normalized before strict validation. Missing values, invalid numbers, unknown fields and duplicate or conflicting IDs remain errors. No requirement or quote is filled in to satisfy a schema. These checks use mocked provider responses. An older generic error does not establish which field failed.
+
+### Scope reconciliation contract
+
+Gemini receives `application/json` with a `responseJsonSchema` generated from `models.Scope`. All eight arrays are mandatory even when empty. Unexpected properties, duplicate keys, nulls and mistyped values fail validation.
+
+| Array | Contents |
+|---|---|
+| `objectives`, `deliverables`, `exclusions`, `constraints`, `assumptions`, `questions` | Strings, each 1–3,000 characters after trimming |
+| `requirements` | At most 40 objects with string fields `id`, `description`, `kind`, `acceptance`, `quote`. The kind is `functional` or `nonfunctional`. |
+| `removals` | Objects with string fields `requirement_id` and `quote` |
+
+The provider schema describes ID format in words. The adapter enforces the canonical `R-` prefix and a positive decimal number without leading zeros, plus nonblank text and length checks. The workflow checks quotations against the transcript and removals against the preceding scope. For example, an absent acceptance field now yields a path such as `requirements[0].acceptance (missing)` without recording the returned content. An interrupted or truncated response is reported separately. No automatic retry or provider switch follows a validation failure.
 
 ## Evidence for the assignment
 

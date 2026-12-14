@@ -17,7 +17,7 @@ from crawler import synchronize, syncing
 from retrieval import index
 from extractive import clarify, extract, visual_question, normalize
 from local_images import inventory, visual_rows, VISUAL_JOIN
-from store import approved_answer, connect, initialize, many, now, one, record_issue, resolve
+from store import DeletedCase, approved_answer, connect, initialize, many, now, one, record_issue, resolve, set_deleted
 
 QuestionText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
 AnswerText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16000)]
@@ -359,9 +359,11 @@ def open_issue(body: Question):
 
 
 @app.get("/escalations")
-def issues():
-    rows = many("""SELECT e.*,d.code reason_code FROM escalations e
-                 LEFT JOIN issue_diagnostics d ON d.case_id=e.id ORDER BY e.id DESC""")
+def issues(deleted: bool = False):
+    rows = many("""SELECT e.*,d.code reason_code,t.deleted_at FROM escalations e
+                 LEFT JOIN issue_diagnostics d ON d.case_id=e.id
+                 LEFT JOIN expert_trash t ON t.case_id=e.id
+                 WHERE (t.deleted_at IS NOT NULL)=? ORDER BY e.id DESC""", (deleted,))
     return [{**r, "evidence": json.loads(r["evidence"])} for r in rows]
 
 
@@ -371,6 +373,25 @@ def resolve_issue(case_id:int, body:Resolution):
         return resolve(case_id, body.answer, body.approved)
     except KeyError:
         raise HTTPException(404, "Escalation not found") from None
+    except DeletedCase:
+        raise HTTPException(409, "Restore the expert question before editing or publishing its answer.") from None
+
+
+def change_visibility(case_id: int, deleted: bool):
+    try:
+        return set_deleted(case_id, deleted)
+    except KeyError:
+        raise HTTPException(404, "Escalation not found") from None
+
+
+@app.post("/escalations/{case_id}/delete")
+def delete_issue(case_id: int):
+    return change_visibility(case_id, deleted=True)
+
+
+@app.post("/escalations/{case_id}/restore")
+def restore_issue(case_id: int):
+    return change_visibility(case_id, deleted=False)
 
 
 @app.get("/escalations/{case_id}/versions/{version}")
@@ -384,4 +405,4 @@ def expert_answer(case_id:int, version:int):
 @app.get("/evaluation/expert-cases")
 def expert_cases():
     return many("""SELECT p.* FROM approvals p JOIN escalations e ON e.id=p.case_id AND e.version=p.version
-        ORDER BY p.case_id""")
+        LEFT JOIN expert_trash t ON t.case_id=e.id WHERE t.deleted_at IS NULL ORDER BY p.case_id""")

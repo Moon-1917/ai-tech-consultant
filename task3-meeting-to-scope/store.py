@@ -55,6 +55,9 @@ def initialize():
         db.execute("""CREATE TABLE IF NOT EXISTS live_checkpoints (
           meeting_id TEXT REFERENCES meetings(id), signature TEXT NOT NULL,
           value TEXT NOT NULL, PRIMARY KEY(meeting_id, signature))""")
+        # Keep visibility separate from the signed version and its revision history.
+        db.execute("""CREATE TABLE IF NOT EXISTS meeting_trash (
+          meeting_id TEXT PRIMARY KEY REFERENCES meetings(id), deleted_at TEXT NOT NULL)""")
 
 
 class Checkpoints:
@@ -76,9 +79,10 @@ class Checkpoints:
                        (self.mid, signature, value))
 
 
-def require(db, mid):
-    row = db.execute("SELECT * FROM meetings WHERE id=?", (mid,)).fetchone()
-    if not row:
+def require(db, mid, *, include_deleted=False):
+    row = db.execute("""SELECT meetings.*, deleted_at FROM meetings
+                        LEFT JOIN meeting_trash ON meeting_id=id WHERE id=?""", (mid,)).fetchone()
+    if not row or (row["deleted_at"] and not include_deleted):
         raise HTTPException(404, "Meeting not found")
     return row
 
@@ -88,9 +92,28 @@ MODE = """(SELECT mode FROM processing_modes WHERE meeting_id=meetings.id
            ORDER BY revision DESC LIMIT 1) AS mode"""
 
 
-def list_meetings():
+SUMMARY_QUERY = f"""SELECT {SUMMARY}, {MODE}, deleted_at FROM meetings
+                    LEFT JOIN meeting_trash ON meeting_id=id"""
+
+
+def list_meetings(include_deleted=False):
     with connection() as db:
-        return [dict(row) for row in db.execute(f"SELECT {SUMMARY}, {MODE} FROM meetings ORDER BY created_at DESC")]
+        active = "" if include_deleted else " WHERE deleted_at IS NULL"
+        return [dict(row) for row in db.execute(SUMMARY_QUERY + active + " ORDER BY created_at DESC")]
+
+
+def set_deleted(mid, revision, *, deleted):
+    with connection(write=True) as db:
+        row = require(db, mid, include_deleted=True)
+        if row["revision"] != revision or bool(row["deleted_at"]) == deleted:
+            raise HTTPException(409, "This meeting changed. Refresh the list before continuing.")
+        if row["status"] == "processing":
+            raise HTTPException(409, "Wait for processing to finish before deleting a meeting.")
+        if deleted:
+            db.execute("INSERT INTO meeting_trash VALUES(?,?)", (mid, now()))
+        else:
+            db.execute("DELETE FROM meeting_trash WHERE meeting_id=?", (mid,))
+        return dict(db.execute(SUMMARY_QUERY + " WHERE id=?", (mid,)).fetchone())
 
 
 def detail(mid):
@@ -112,6 +135,7 @@ def detail(mid):
 
 def snapshot(mid, revision):
     with connection() as db:
+        require(db, mid)
         row = db.execute("SELECT snapshot FROM history WHERE meeting_id=? AND revision=?",
                          (mid, revision)).fetchone()
         if not row or not row["snapshot"]:
@@ -124,6 +148,8 @@ def create(data: Intake):
     with connection(write=True) as db:
         version = db.execute("SELECT COALESCE(MAX(version),0)+1 FROM meetings WHERE project=?",
                              (data.project,)).fetchone()[0]
+        if data.expected_version is not None and data.expected_version != version:
+            raise HTTPException(409, "The project's meeting list changed. Refresh and check the next version.")
         db.execute("""INSERT INTO meetings(id,project,title,transcript,version,status,created_at,updated_at)
                       VALUES(?,?,?,?,?,'received',?,?)""",
                    (mid, data.project, data.title, data.transcript, version, at, at))
@@ -149,19 +175,29 @@ def begin(mid, mode: ProcessingMode = "live"):
         retry = row["status"] == "processing" and row["updated_at"] < stale
         if row["status"] not in ("received", "blocked", "failed") and not retry:
             raise HTTPException(409, "Meeting is running or already has a draft")
-        previous = db.execute("""SELECT * FROM meetings WHERE project=? AND version=?
-                              """, (row["project"], row["version"] - 1)).fetchone()
-        if previous and not previous["document"]:
-            raise HTTPException(409, "Process the preceding meeting in this project first")
-        approved = approved_baseline(db, row)
+        previous, approved = None, None
+        if row["version"] > 1:
+            prior_version = row["version"] - 1
+            previous = db.execute("""SELECT meetings.*, deleted_at FROM meetings
+                                   LEFT JOIN meeting_trash ON meeting_id=id WHERE project=? AND version=?""",
+                                  (row["project"], prior_version)).fetchone()
+            if previous is None:
+                raise HTTPException(409, f"Missing version {prior_version} in this project. Check project history.")
+            if previous["status"] not in {"draft", "review", "approved", "rejected"} or not previous["document"]:
+                if previous["deleted_at"]:
+                    raise HTTPException(409, f"Restore and process the preceding meeting (version {prior_version}) first.")
+                raise HTTPException(409, f"Process the preceding meeting in this project first (version {prior_version}).")
+            approved = approved_baseline(db, row)
         base = previous["document"] if previous else None
+        baseline = Document.model_validate_json(base) if base else None
+        if mode == "live" and baseline and len(baseline.scope.requirements) > 40:
+            raise HTTPException(409, "This baseline exceeds 40 requirements. Use Offline demonstration to preserve it.")
         lease = uuid.uuid4().hex
         db.execute("INSERT OR REPLACE INTO processing_modes VALUES(?,?,?)",
                    (mid, row["revision"] + 1, mode))
         db.execute("""UPDATE meetings SET status='processing',stage='Starting',lease=?,updated_at=?,
                       base_document=?,error=NULL WHERE id=?""", (lease, now(), base, mid))
-        return (row["transcript"], Document.model_validate_json(base) if base else None,
-                approved, lease)
+        return row["transcript"], baseline, approved, lease
 
 
 def progress(mid, lease, label):
@@ -206,6 +242,9 @@ def review(mid, change: Review):
             revised = change.document
             if not revised:
                 raise HTTPException(422, "An edit requires the complete revised document")
+            if (len(revised.scope.requirements) > max(40, len(document.scope.requirements))
+                    or len(revised.estimate.tasks) > max(120, len(document.estimate.tasks))):
+                raise HTTPException(422, "Add large scope expansions in a follow-up meeting.")
             if revised.capabilities != document.capabilities:
                 raise HTTPException(422, "Retrieved evidence cannot be edited")
             # Preserve citations only for the requirement that was actually checked.

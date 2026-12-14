@@ -48,6 +48,8 @@ export class Inbox {
     const id = input.id ?? randomUUID();
     const prior = this.store.get(id);
     if (prior) {
+      if (prior.deletedAt)
+        throw new Problem(409, "This email is in Deleted. Restore it first.");
       if (prior.subject !== input.subject || prior.body !== input.body)
         throw new Problem(
           409,
@@ -84,6 +86,22 @@ export class Inbox {
     this.store.audit(row, "received", "Simulated inbox received message.");
     this.store.save(row);
     return this.process(row, version);
+  }
+  move(id: string, action: "delete" | "restore"): Email {
+    return this.store.transaction(() => {
+      const e = this.store.require(id, action === "restore");
+      if (e.status === "processing")
+        throw new Problem(409, "Wait for email processing to finish.");
+      // Folder changes preserve review status, delivery history and approval streaks.
+      if (action === "delete") e.deletedAt = new Date().toISOString();
+      else delete e.deletedAt;
+      this.store.audit(
+        e,
+        action,
+        action === "delete" ? "Moved to Deleted." : "Restored to Messages.",
+      );
+      return this.store.save(e);
+    });
   }
   async retry(id: string) {
     const e = this.store.require(id);

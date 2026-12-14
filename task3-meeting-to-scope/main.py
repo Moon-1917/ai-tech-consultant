@@ -6,7 +6,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import PlainTextResponse
 
 from consultant_ai import ModelError
-from models import Document, Intake, MeetingDetail, MeetingSummary, ProcessingMode, ProcessingOptions, Review
+from models import (Document, Intake, MeetingAction, MeetingDetail, MeetingSummary,
+                    ProcessingMode, ProcessingOptions, Review)
 import store
 from workflow import WorkflowError, produce, produce_offline
 
@@ -29,7 +30,7 @@ def health():
 
 @app.get("/processing-modes")
 def processing_modes():
-    return {"processing_modes": ["offline", "live"]}
+    return {"processing_modes": ["offline", "live"], "trash": True, "expected_version": True}
 
 
 @app.post("/meetings", status_code=201, response_model=MeetingDetail)
@@ -39,8 +40,18 @@ def create_meeting(body: Intake):
 
 
 @app.get("/meetings", response_model=list[MeetingSummary])
-def meetings():
-    return store.list_meetings()
+def meetings(include_deleted: bool = False):
+    return store.list_meetings(include_deleted)
+
+
+@app.post("/meetings/{meeting_id}/delete", response_model=MeetingSummary)
+def delete_meeting(meeting_id: str, body: MeetingAction):
+    return store.set_deleted(meeting_id, body.revision, deleted=True)
+
+
+@app.post("/meetings/{meeting_id}/restore", response_model=MeetingSummary)
+def restore_meeting(meeting_id: str, body: MeetingAction):
+    return store.set_deleted(meeting_id, body.revision, deleted=False)
 
 
 @app.get("/meetings/{meeting_id}", response_model=MeetingDetail)

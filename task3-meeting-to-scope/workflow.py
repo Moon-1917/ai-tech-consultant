@@ -13,7 +13,7 @@ from pydantic import BaseModel, ValidationError
 from consultant_ai import generate, provider, selected_model
 import offline
 from models import (Capability, Changes, Document, Estimate, Findings, Proposal,
-                    Scope, Validation)
+                    ProjectEstimate, ProjectScope, Scope, Validation)
 
 
 class WorkflowError(Exception):
@@ -56,7 +56,7 @@ def normalized(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
-def compare(scope: Scope, previous: Scope | None, transcript: str) -> Changes:
+def compare(scope: ProjectScope, previous: ProjectScope | None, transcript: str) -> Changes:
     before = {r.id: r for r in previous.requirements} if previous else {}
     after = {r.id: r for r in scope.requirements}
     if len(after) != len(scope.requirements):
@@ -135,14 +135,14 @@ async def lookup(client: httpx.AsyncClient, requirement, *, local=False) -> Capa
         raise WorkflowError("Knowledge Brain returned an invalid evidence record") from exc
 
 
-def required_quotes(scope: Scope, agreed: Document | None) -> list[str]:
+def required_quotes(scope: ProjectScope, agreed: Document | None) -> list[str]:
     if not agreed:
         return []
     prior = {r.id: r.model_dump(exclude={"quote"}) for r in agreed.scope.requirements}
     return [r.id for r in scope.requirements if r.model_dump(exclude={"quote"}) != prior.get(r.id)]
 
 
-def validate_estimate(scope: Scope, capabilities: list[Capability], estimate: Estimate) -> None:
+def validate_estimate(scope: ProjectScope, capabilities: list[Capability], estimate: ProjectEstimate) -> None:
     ids = {r.id for r in scope.requirements}
     covered = {rid for t in estimate.tasks for rid in t.requirements}
     if covered != ids:
@@ -153,12 +153,12 @@ def validate_estimate(scope: Scope, capabilities: list[Capability], estimate: Es
             raise WorkflowError("Configuration recommendation lacks cited evidence")
 
 
-def validate_extra(scope: Scope, findings: Validation) -> None:
+def validate_extra(scope: ProjectScope, findings: Validation) -> None:
     if not set(findings.quote_extra) <= {r.id for r in scope.requirements}:
         raise WorkflowError("Extra quotation references unknown requirements")
 
 
-def validate_plan(scope: Scope, capabilities: list[Capability], estimate: Estimate,
+def validate_plan(scope: ProjectScope, capabilities: list[Capability], estimate: ProjectEstimate,
                   findings: Validation) -> None:
     validate_estimate(scope, capabilities, estimate)
     validate_extra(scope, findings)
@@ -191,7 +191,7 @@ async def produce_offline(transcript: str, previous: Document | None, agreed: Do
         if not set(required_quotes(scope, agreed)) <= set(findings.quote_extra):
             raise WorkflowError("Changed work needs a separate quote before drafting.", 422)
         await stage("Drafting proposal")
-        proposal = offline.proposal(scope, estimate, findings)
+        proposal = offline.proposal(scope, estimate, findings, changes if previous else None)
         return Document(scope=scope, changes=changes, estimate=estimate, capabilities=capabilities,
                         proposal=proposal, validation=findings)
     except ValidationError:

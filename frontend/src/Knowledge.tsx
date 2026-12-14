@@ -4,7 +4,9 @@ import {
   BookOpen,
   CheckCircle,
   MessageSquare,
+  RotateCcw,
   Search,
+  Trash2,
   Users,
   History,
 } from "lucide-react";
@@ -35,11 +37,16 @@ type Case = {
   reason_code?: string;
   answer: string | null;
   version: number;
+  deleted_at?: string | null;
   evidence: unknown[];
 };
-function Experts({ version }: { version: number }) {
+function Experts({ version, changed }: { version: number; changed: () => void }) {
+  const [deleted, setDeleted] = useState(false);
   const [n, update] = useState(0),
-    { value, error, loading } = useLoad<Case[]>("knowledge/escalations", n + version);
+    { value, error, loading } = useLoad<Case[]>(
+      "knowledge/escalations" + (deleted ? "?deleted=true" : ""),
+      n + version,
+    );
   return (
     <section className="panel">
       <div className="panel-title">
@@ -49,14 +56,30 @@ function Experts({ version }: { version: number }) {
         </h2>
         <Refresh busy={loading} onClick={() => update(n + 1)} />
       </div>
+      <div className="tabs" role="group" aria-label="Expert question folders">
+        <button aria-pressed={!deleted} onClick={() => setDeleted(false)}>
+          Active
+        </button>
+        <button aria-pressed={deleted} onClick={() => setDeleted(true)}>
+          Deleted
+        </button>
+      </div>
+      {deleted && <p>Deleted answers stay out of search. Restore a question to resume its previous status.</p>}
       <Problem text={error} />
       {loading && !value && <Loading />}
-      {value?.length === 0 && <p className="empty">Questions that need an expert will appear here.</p>}
+      {value?.length === 0 && (
+        <p className="empty">
+          {deleted ? "No deleted expert questions." : "Questions that need an expert will appear here."}
+        </p>
+      )}
       {value?.map((c) => (
         <Expert
           key={c.id + "-" + c.version + "-" + c.status}
           item={c}
-          refresh={() => update((v) => v + 1)}
+          refresh={() => {
+            update((v) => v + 1);
+            changed();
+          }}
         />
       ))}
     </section>
@@ -65,6 +88,17 @@ function Experts({ version }: { version: number }) {
 function Expert({ item, refresh }: { item: Case; refresh: () => void }) {
   const [answer, setAnswer] = useState(item.answer || ""),
     action = useAction();
+  const deleted = !!item.deleted_at;
+  async function toggleDeleted() {
+    const warning = deleted
+      ? "Restore expert question #" + item.id + " and its previous publication status?"
+      : "Move expert question #" + item.id + " and its answer to Deleted? Published guidance will leave search. You can restore it later.";
+    const unsaved = answer !== (item.answer || "") ? " Unsaved edits will be lost." : "";
+    if (!confirm(warning + unsaved)) return;
+    await api("knowledge/escalations/" + item.id + (deleted ? "/restore" : "/delete"), {});
+    refresh();
+    action.notify(deleted ? "Expert question restored." : "Expert question moved to Deleted.");
+  }
   return (
     <Fold
       title={
@@ -75,6 +109,7 @@ function Expert({ item, refresh }: { item: Case; refresh: () => void }) {
         </>
       }
     >
+      {item.deleted_at && <small>Deleted {when(item.deleted_at)}</small>}
       <p>{item.reason}</p>
       {item.reason_code && <small>Diagnostic · {item.reason_code}</small>}
       <Fold title={"Retrieved evidence (" + item.evidence.length + ")"}>
@@ -85,13 +120,14 @@ function Expert({ item, refresh }: { item: Case; refresh: () => void }) {
         <textarea
           maxLength={16000}
           value={answer}
+          readOnly={deleted}
           disabled={action.busy}
           rows={4}
           onChange={(e) => setAnswer(e.target.value)}
         />
       </label>
       <div className="actions">
-        {[false, true].map((approved) => (
+        {!deleted && [false, true].map((approved) => (
           <button
             key={String(approved)}
             className={approved ? "primary" : ""}
@@ -115,6 +151,10 @@ function Expert({ item, refresh }: { item: Case; refresh: () => void }) {
             )}
           </button>
         ))}
+        <button disabled={action.busy} onClick={() => action.perform(toggleDeleted)}>
+          {deleted ? <RotateCcw size={16} /> : <Trash2 size={16} />}
+          {deleted ? "Restore" : "Delete"}
+        </button>
       </div>
       <Problem text={action.error} />
     </Fold>
@@ -446,7 +486,7 @@ export default function Knowledge({ settings }: { settings?: Settings }) {
         </section>
       )}
       {tab === "Sources" && <Inventory settings={settings} />}
-      {tab === "Expert review" && <Experts version={n} />}
+      {tab === "Expert review" && <Experts version={n} changed={() => setResult(undefined)} />}
     </>
   );
 }

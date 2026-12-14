@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Mail, Plus, ShieldCheck, UserRoundCheck } from "lucide-react";
+import { Mail, Plus, RotateCcw, ShieldCheck, Trash2, UserRoundCheck } from "lucide-react";
 import {
   api,
   Badge,
@@ -33,6 +33,7 @@ type Email = {
   autonomous: boolean;
   createdAt: string;
   updatedAt: string;
+  deletedAt?: string;
   evidence: { answer: string; status: string; sources: Source[]; escalation_id?: number } | null;
   promptVersion: number;
   model: string;
@@ -74,11 +75,13 @@ export default function Inbox() {
   const [subject, setSubject] = useState(""),
     [body, setBody] = useState(""),
     [requestId, newId] = useState(() => crypto.randomUUID());
-  const list = useLoad<Email[]>("inbox/emails", version),
-    autonomy = useLoad<Freedom[]>("inbox/autonomy", version),
-    action = useAction();
   const [compose, toggle] = useState(false),
     [tab, view] = useState("Messages");
+  const deleted = tab === "Deleted",
+    folder = deleted ? "?deleted=true" : "";
+  const list = useLoad<Email[]>("inbox/emails" + folder, version),
+    autonomy = useLoad<Freedom[]>("inbox/autonomy", version),
+    action = useAction();
   const reload = () => refresh((v) => v + 1);
   async function receive() {
     let response: Email;
@@ -105,42 +108,52 @@ export default function Inbox() {
   const current = visible?.find((row) => row.id === id) ?? visible?.[0];
   return (
     <>
-      <div className="tabs">
-        {["Messages", "Autonomy", "Feedback"].map((t) => (
-          <button key={t} aria-pressed={t === tab} onClick={() => view(t)}>
+      <div className="tabs" style={{ flexWrap: "wrap" }}>
+        {["Messages", "Deleted", "Autonomy", "Feedback"].map((t) => (
+          <button
+            key={t}
+            aria-pressed={t === tab}
+            onClick={() => {
+              if (t !== tab) setFilter("");
+              view(t);
+            }}
+          >
             {t}
           </button>
         ))}
       </div>
       <Problem text={action.error || list.error || autonomy.error} />
-      {tab === "Messages" && (
+      {(tab === "Messages" || deleted) && (
         <>
           <section className="panel composer">
             <div className="panel-title">
               <h2>
-                <Mail />
-                Simulated inbox
+                {deleted ? <Trash2 /> : <Mail />}
+                {deleted ? "Deleted emails" : "Simulated inbox"}
               </h2>
               <div className="actions">
                 <Refresh onClick={reload} busy={list.loading} />
-                <button
-                  className="primary"
-                  aria-expanded={compose}
-                  disabled={action.busy}
-                  onClick={() => toggle(!compose)}
-                >
-                  {compose ? (
-                    "Close form"
-                  ) : (
-                    <>
-                      <Plus size={16} />
-                      Add an email
-                    </>
-                  )}
-                </button>
+                {!deleted && (
+                  <button
+                    className="primary"
+                    aria-expanded={compose}
+                    disabled={action.busy}
+                    onClick={() => toggle(!compose)}
+                  >
+                    {compose ? (
+                      "Close form"
+                    ) : (
+                      <>
+                        <Plus size={16} />
+                        Add an email
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
             </div>
-            {compose && (
+            {deleted && <p>Restore a message to resume review. Restoring never sends a reply.</p>}
+            {!deleted && compose && (
               <form
                 onSubmit={(event) => {
                   event.preventDefault();
@@ -192,7 +205,13 @@ export default function Inbox() {
               </label>
               {list.loading && !visible && <Loading />}
               {visible?.length === 0 && (
-                <p className="empty">{filter ? "No matching emails." : "Your inbox is empty."}</p>
+                <p className="empty">
+                  {filter
+                    ? "No matching emails."
+                    : deleted
+                      ? "No deleted emails."
+                      : "Your inbox is empty."}
+                </p>
               )}
               {visible?.map((row) => (
                 <button
@@ -203,7 +222,8 @@ export default function Inbox() {
                 >
                   <b>{row.subject}</b>
                   <small>
-                    {row.category ? label(row.category) : "Unclassified"} · {when(row.createdAt)}
+                    {row.category ? label(row.category) : "Unclassified"} ·{" "}
+                    {when(row.deletedAt ?? row.createdAt)}
                   </small>
                   <span className="tags">
                     <Badge>{label(row.status)}</Badge>
@@ -213,11 +233,18 @@ export default function Inbox() {
               ))}
             </section>
             {current ? (
-              <EmailReview key={current.id + current.updatedAt} id={current.id} refresh={reload} />
+              <EmailReview
+                key={current.id + current.updatedAt}
+                id={current.id}
+                folder={folder}
+                refresh={reload}
+              />
             ) : (
               <section className="panel empty">
                 <Mail />
-                Select an email to review its draft and evidence.
+                {deleted
+                  ? "Select a deleted email to restore it."
+                  : "Select an email to review its draft and evidence."}
               </section>
             )}
           </div>
@@ -268,14 +295,31 @@ export default function Inbox() {
     </>
   );
 }
-function EmailReview({ id, refresh }: { id: string; refresh: () => void }) {
-  const item = useLoad<Email>("inbox/emails/" + id),
+function EmailReview({ id, folder, refresh }: { id: string; folder: string; refresh: () => void }) {
+  const item = useLoad<Email>("inbox/emails/" + id + folder),
     a = useAction(),
     [reply, setReply] = useState<string | null>(null);
   if (!item.value) return item.error ? <Problem text={item.error} /> : <Loading>Opening email…</Loading>;
   const x = item.value,
     text = reply ?? x.draft ?? "",
     c = x.classification;
+  async function move() {
+    if (!x.deletedAt) {
+      const unsaved = reply !== null && reply !== (x.draft ?? "");
+      if (
+        !confirm(
+          "Move “" +
+            x.subject +
+            "” to Deleted? You can restore it later." +
+            (unsaved ? " Unsaved reply edits will be lost." : ""),
+        )
+      )
+        return;
+    }
+    await api("inbox/emails/" + id + (x.deletedAt ? "/restore" : "/delete"), {});
+    a.notify(x.deletedAt ? "Email restored to Messages." : "Email moved to Deleted.");
+    refresh();
+  }
   async function review(act: string) {
     if (!confirm(actionNames[act] + " in this simulated inbox?")) return;
     await api("inbox/emails/" + id + "/review", {
@@ -303,7 +347,13 @@ function EmailReview({ id, refresh }: { id: string; refresh: () => void }) {
     <section className="panel review">
       <div className="panel-title">
         <h2>{x.subject}</h2>
-        <Badge>{label(x.status)}</Badge>
+        <div className="actions">
+          <Badge>{label(x.status)}</Badge>
+          <button disabled={a.busy || x.status === "processing"} onClick={() => a.perform(move)}>
+            {x.deletedAt ? <RotateCcw size={16} /> : <Trash2 size={16} />}
+            {x.deletedAt ? "Restore" : "Delete"}
+          </button>
+        </div>
       </div>
       <div className="tags">
         {x.category && <Badge>{label(x.category)}</Badge>}
@@ -340,7 +390,7 @@ function EmailReview({ id, refresh }: { id: string; refresh: () => void }) {
         </>
       )}
       {x.followUp && <p>Follow-up · {x.followUp}</p>}
-      {x.status === "blocked" && (
+      {!x.deletedAt && x.status === "blocked" && (
         <button
           disabled={a.busy}
           onClick={() =>
@@ -357,7 +407,7 @@ function EmailReview({ id, refresh }: { id: string; refresh: () => void }) {
           Retry drafting
         </button>
       )}
-      {!!actions.length && (
+      {!x.deletedAt && !!actions.length && (
         <>
           <label>
             {x.draft ? (text === x.draft ? "AI draft" : "Human-edited reply") : "Human replacement"}

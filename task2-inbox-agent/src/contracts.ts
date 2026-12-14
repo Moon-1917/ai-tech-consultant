@@ -109,6 +109,7 @@ export interface Email {
     | "simulated_sent";
   createdAt: string;
   updatedAt: string;
+  deletedAt?: string;
   category: Category | null;
   risk: Risk | null;
   classification: Label | null;

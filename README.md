@@ -22,6 +22,16 @@ For an offline walkthrough set `KNOWLEDGE_DAILY_SYNC=0`, `KNOWLEDGE_VISION=0` an
 
 Under **Knowledge → Sources**, start a 10-article batch or select the full sitemap. The local database is created per checkout. While running, the scheduler checks for a new UTC day and performs the daily sync. Set `KNOWLEDGE_DAILY_SYNC=0` for manual control. Open **Inbox** for draft review. In **Meetings**, choose [Offline demonstration](task3-meeting-to-scope/README.md) for a local scope, estimate and proposal. Reuse the project name for follow-ups.
 
+## Delete and restore
+
+Select a meeting or email, or expand a question in **Knowledge → Expert review**. Choose **Delete** and confirm. Open **Deleted** in the same section and choose **Restore** to bring it back. The app retains stored records and history. This action does not erase sensitive data from the computer.
+
+- Meetings keep their version numbers and any prior approvals. A completed scope still applies to follow-ups. Restore an unfinished predecessor to process it.
+- Emails keep their drafts, delivery state and approval history. Restoring an email never sends it.
+- Deleting an expert question hides its answer from new searches. Earlier citation links still work. Restoring the question restores its prior publication state, including any unpublished draft.
+
+Restart the launcher after an update so all services and the dashboard use the same version.
+
 ## Verify
 
 Run `python start.py --setup-only` to prepare dependencies without serving the UI. Run `python verify.py` for offline tests and a frontend build. See [API and architecture](DESIGN.md), [measurements and benchmark commands](EVALS.md), [Codex log](AI_LOG.md), [completion checklist](IMPLEMENTATION_STATUS.md) and [demo guide](DEMO.md).

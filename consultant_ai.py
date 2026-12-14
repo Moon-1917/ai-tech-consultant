@@ -236,6 +236,9 @@ def _gemini_text(result: dict) -> str:
     if not isinstance(candidates, list) or len(candidates) != 1 or not isinstance(candidates[0], dict):
         raise ModelError("Gemini response lacks a single valid candidate.", 502)
     candidate = candidates[0]
+    if candidate.get("finishReason") == "MAX_TOKENS":
+        raise ModelError("Gemini did not complete the structured response (MAX_TOKENS). "
+                         "Shorten the request or use offline processing.", 502)
     if candidate.get("finishReason") != "STOP":
         raise ModelError("Gemini blocked or did not complete the structured response.", 502)
     content = candidate.get("content")
@@ -295,17 +298,24 @@ def _normalize_scope(value: object) -> None:
                 continue
             raw = item.get(field)
             if isinstance(raw, str):
-                match = re.fullmatch(r"[Rr]-?([1-9][0-9]*)", raw.strip())
+                match = re.fullmatch(r"[Rr][ \t]*(?:-[ \t]*)?([1-9][0-9]*)", raw.strip())
                 if match:
                     ident = "R-" + match[1]
                     if ident in seen:
                         raise ModelError(f"Gemini Scope has a conflicting ID at {collection}[{i}].{field}.", 502)
                     seen.add(ident)
                     item[field] = ident
+                elif not raw.strip().isascii():
+                    # The local \d suffix also accepts mixed scripts. Such IDs
+                    # cannot safely participate in the canonical ID comparison.
+                    raise ModelError(f"Gemini Scope failed validation at {collection}[{i}].{field} "
+                                     "(string_pattern_mismatch).", 502)
             if collection == "requirements" and isinstance(item.get("kind"), str):
                 kind = item["kind"].strip().lower()
-                if kind in {"functional", "nonfunctional", "non-functional", "non functional"}:
-                    item["kind"] = "functional" if kind == "functional" else "nonfunctional"
+                if kind == "functional":
+                    item["kind"] = kind
+                elif re.fullmatch(r"non[ \t]*(?:[-_\u2010\u2011][ \t]*)?functional", kind):
+                    item["kind"] = "nonfunctional"
 
 
 async def gemini_generate(key: str, system: str, payload: object, schema: type[T],
@@ -321,17 +331,22 @@ async def gemini_generate(key: str, system: str, payload: object, schema: type[T
     if reconciling:
         # The wire schema strips regex and string bounds, so give Gemini the exact
         # local contract both at the field and in the task instructions.
-        id_help = "Use R- followed by a positive integer without leading zeros, e.g. R-1."
+        id_help = "Use the string prefix R- followed by a positive integer in ASCII digits without leading zeros, e.g. R-1."
         for name, field in (("Requirement", "id"), ("Removal", "requirement_id")):
             props = wire_schema.get("$defs", {}).get(name, {}).get("properties", {})
             if field in props:
                 props[field]["description"] = id_help
-        system += (" Include every required array, using [] when no items are supported. "
-                   "Never invent requirements, quotes or acceptance criteria to fill a field. "
-                   "Each requirement must have id, description, kind, acceptance and quote. "
-                   "Use exactly functional or nonfunctional for kind. Use only nonblank strings "
-                   "of at most 3000 characters for text fields. Keep requirement IDs unique. "
-                   "For both requirements[].id and removals[].requirement_id, " + id_help)
+        system += (
+            " Return one JSON object with exactly eight required arrays. Use [] for an empty array. "
+            "objectives, deliverables, exclusions, constraints, assumptions and questions are arrays "
+            "of plain strings. requirements contains 0 to 40 objects, each with exactly five string "
+            "fields named id, description, kind, acceptance and quote. Use exactly functional or "
+            "nonfunctional for kind. removals contains objects with exactly two string fields named "
+            "requirement_id and quote. Each text entry must have 1 to 3000 characters after trimming. "
+            "Do not send null, blank entries or placeholder objects. Never invent requirements, quotes "
+            "or acceptance criteria. Capture missing details in questions. Keep IDs unique across "
+            "requirements[].id and removals[].requirement_id. " + id_help
+        )
     if estimating:
         system += (" Return at most 120 tasks. Each needs at least one requirement ID, and "
                    "0 < low_hours <= high_hours <= 10000. Use task IDs like T-1 and requirement IDs like R-1.")

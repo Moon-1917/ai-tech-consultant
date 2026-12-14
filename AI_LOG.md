@@ -20,4 +20,8 @@ The correction in commit `faf53da` classifies the error, retains the model, task
 
 The operator approved one local vision model and five public screenshots. SmolVLM supplied short captions. Windows OCR read individual labels and misread a 30-day interval as 50 days. The reviewed index excludes that value. The dashboard identifies offline evidence explicitly. No paid generation or live provider comparison was performed.
 
+The later scope-validation incident was separate from the HTTP 400. The older adapter recorded an invalid result without a field path. The exact original mismatch is unknown. Mocked cases now check equivalent spellings, strict nested validation, missing fields, ID conflicts and incomplete responses. An offline replay on a disposable database completed all six stages. A separate synthetic follow-up exercise checked new work, estimates, quotation and approval. Neither check measured Gemini or Claude.
+
+The operator requested a delete option for meetings, emails and expert answers. To preserve the original records, Codex implemented a reversible Deleted folder and tested deletion and restoration on isolated data.
+
 Keep the complete Codex conversation available for the reviewer. The example above documents a rejected application diagnostic. A separate applicant rejection of a specific chat answer has not been verified.

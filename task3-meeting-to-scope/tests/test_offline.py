@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 import offline
-from models import Capability, Document, Source
+from models import Capability, Document, Estimate, Scope, Source
 from workflow import compare, validate_plan
 
 
@@ -131,3 +131,30 @@ def test_unsafe_empty_or_overfull_scope_stops_for_review(text):
     with pytest.raises(ValueError) as exc:
         offline.reconcile(offline.read(text), None)
     assert text not in str(exc.value)
+
+
+def test_offline_followup_can_add_to_full_scope_without_relaxing_live_validation():
+    first = draft("\n".join(f"Add feature {n}." for n in range(39)))
+    second = draft("\n".join(f"Add report {n}." for n in range(30)), first, first)
+    assert second.scope.requirements[:39] == first.scope.requirements
+    assert second.estimate.tasks[:78] == first.estimate.tasks
+    assert len(second.estimate.tasks) == 138
+    assert len(second.changes.new) == len(second.validation.quote_extra) == 30
+    assert Document.model_validate_json(second.model_dump_json()) == second
+    with pytest.raises(ValueError):
+        Scope.model_validate(second.scope.model_dump())
+    with pytest.raises(ValueError):
+        Estimate.model_validate(second.estimate.model_dump())
+
+
+def test_assumptions_clarifications_and_spoken_recaps_do_not_become_paid_tasks():
+    result = draft("""Assumptions:
+    - The owner supplies sample records.
+    Client: Add member search.
+    Consultant: Let me summarize what we need. Users should be able to search for members.
+    Client: We need to confirm whether to enable ratings.
+    Client: We assume test access will be available.""")
+    assert [r.description for r in result.scope.requirements] == ["Add member search"]
+    assert len(result.scope.assumptions) == 2
+    assert set(result.scope.assumptions) <= set(result.proposal.commercial_assumptions)
+    assert any("ratings" in q for q in result.scope.questions)

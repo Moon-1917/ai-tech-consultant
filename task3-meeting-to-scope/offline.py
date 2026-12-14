@@ -6,8 +6,8 @@ sentence verbatim, even when a short description omits the request framing.
 from dataclasses import dataclass
 import re
 
-from models import (Capability, Changes, Document, Estimate, Proposal, Removal,
-                    Requirement, Scope, Validation, WorkItem)
+from models import (Capability, Changes, Document, ProjectEstimate, Proposal, Removal,
+                    Requirement, ProjectScope, Validation, WorkItem)
 
 
 @dataclass(frozen=True)
@@ -25,6 +25,8 @@ HEADINGS = {
     "functional requirements": "request", "required features": "request", "scope": "request",
     "budget": "constraint", "deadline": "constraint", "timeline": "constraint",
     "acceptance": "acceptance", "acceptance criteria": "acceptance",
+    "assumption": "assumption", "assumptions": "assumption",
+    "open questions": "question", "unresolved questions": "question",
 }
 REQUEST = re.compile(
     r"^(?:(?:and|also|now|please|additionally|for (?:this|the) (?:launch|pilot|mvp)),?\s+)*"
@@ -50,6 +52,20 @@ NONFUNCTIONAL = re.compile(r"\b(?:performance|security|latency|uptime|accessible
                            r"within \d+ (?:seconds?|ms)|faster than)\b", re.I)
 CHANGE = re.compile(r"^(?:change|replace|revise|modify|update|extend)\s+(.+?)\s+(?:to|with|so that)\s+(.+)$", re.I)
 REMOVE = re.compile(r"^(?:remove|drop|withdraw|cancel|take out)\s+(.+)$", re.I)
+ASSUMPTION = re.compile(
+    r"^(?:assum(?:e|ing)\b|(?:we|i|the team) (?:are |can |will )?assum(?:e|ing)\b|"
+    r"(?:(?:the|our|my) )?assumption is\b|this assumes\b)", re.I)
+CLARIFY = re.compile(
+    r"\b(?:(?:need|needs|want|have|like) to (?:first |still )?"
+    r"(?:confirm|clarify|understand|verify|determine|decide|find out|check whether|review whether)|"
+    r"(?:still |remains? )?(?:to be confirmed|to be decided|unresolved|undecided)|"
+    r"(?:please )?confirm (?:what|which|when|who|whether|how)|"
+    r"need to (?:review|finali[sz]e) (?:the )?.*?requirements?)\b", re.I)
+DISCUSSION = re.compile(
+    r"\b(?:let(?:'s|’s| us| me) (?:discuss|recap|summari[sz]e|understand|start|begin|ask)|"
+    r"(?:would like|want|need) to (?:summari[sz]e|recap|understand your)|"
+    r"meeting (?:ended|started)|transcript (?:was |is )?(?:generated|created)|"
+    r"(?:[a-z-]+ )?generated transcript|transcript may contain errors)\b", re.I)
 
 
 def _pieces(transcript: str):
@@ -63,7 +79,7 @@ def _pieces(transcript: str):
         prefix, sep, rest = line.partition(":")
         if sep and re.fullmatch(r"[\w .()'-]{1,48}", prefix):
             heading = HEADINGS.get(prefix.casefold())
-            if heading != "constraint":
+            if heading != "constraint" or not rest.strip():
                 line = rest.strip()
             if not line:
                 continue
@@ -93,6 +109,7 @@ def _pieces(transcript: str):
 
 def read(transcript: str) -> list[Observation]:
     observations = []
+    recap = False
     for quote, hint in _pieces(transcript):
         text = quote.rstrip(".!").strip()
         if not text:
@@ -100,7 +117,22 @@ def read(transcript: str) -> list[Observation]:
         body = REQUEST.sub("", text).strip()
         if not body or not re.search(r"\w", body) or body.endswith(":"):
             continue
-        if text.endswith("?") or UNCERTAIN.search(text) or hint == "question":
+        if DISCUSSION.search(text):
+            recap = bool(re.search(r"summari[sz]e|recap", text, re.I))
+            continue
+        if re.fullmatch(r"(?:yes|no|sure|okay|right|thanks|thank you)", text, re.I):
+            continue
+        if text.endswith("?") or hint == "question":
+            kind = "question"
+        elif hint == "assumption" or ASSUMPTION.match(text):
+            kind = "assumption"
+        elif hint == "constraint":
+            kind = "constraint"
+        elif CLARIFY.search(text) or UNCERTAIN.search(text):
+            kind = "question"
+        elif recap and MODAL.search(text):
+            # A spoken recap can repeat many existing features in one sentence.
+            # Keep it visible to the reviewer without pricing it again.
             kind = "question"
         elif NEGATIVE.search(text) or NEGATIVE.search(body) or hint == "exclude":
             kind = "exclude"
@@ -114,8 +146,7 @@ def read(transcript: str) -> list[Observation]:
                 r"who (?:can|may|should)\b", observations[-1].quote, re.I):
             kind = "request"
             body = observations.pop().quote + " " + text
-        elif hint == "constraint" or re.search(r"\b(?:budget|deadline|launch date|timeline|"
-                                              r"will supply|will provide|due by)\b", text, re.I):
+        elif re.search(r"\b(?:budget|deadline|launch date|timeline|will supply|will provide|due by)\b", text, re.I):
             kind = "constraint"
         elif hint == "acceptance" or (observations and observations[-1].kind == "question"
                 and re.search(r"\b(?:accept as done|acceptance criteria|test this)\b", observations[-1].quote, re.I)):
@@ -126,7 +157,9 @@ def read(transcript: str) -> list[Observation]:
                 r"\b(?:needs?|wants?|would like|requires?|['’]d like|are looking for)\b", text, re.I):
             kind = "request"
         else:
+            recap = False
             continue
+        recap = False
         observations.append(Observation(kind, quote, body))
     return observations
 
@@ -155,15 +188,16 @@ def _target(label: str, baseline: dict[str, Requirement], *, allow_reordering: b
     return matches[0] if len(matches) == 1 else None
 
 
-def reconcile(observations: list[Observation], previous: Scope | None) -> Scope:
+def reconcile(observations: list[Observation], previous: ProjectScope | None) -> ProjectScope:
     before = {r.id: r for r in previous.requirements} if previous else {}
     current = before.copy()
     reserved = set(before)
     if previous:
         reserved.update(r.requirement_id for r in previous.removals)
     number = max((int(key[2:]) for key in reserved), default=0)
+    additions = 0
     removals = []
-    fields = {"goal": "objectives", "constraint": "constraints",
+    fields = {"goal": "objectives", "constraint": "constraints", "assumption": "assumptions",
               "exclude": "exclusions", "question": "questions"}
     notes = {kind: list(getattr(previous, name)) if previous else [] for kind, name in fields.items()}
     last = None
@@ -200,8 +234,9 @@ def reconcile(observations: list[Observation], previous: Scope | None) -> Scope:
                 continue
             number += 1
             key = f"R-{number}"
-        if len(current) >= 40 and key not in current:
-            raise ValueError("Offline scope exceeds 40 requirements. Split the meeting for review.")
+            additions += 1
+            if additions > 40:
+                raise ValueError("Offline meeting exceeds 40 new requirements. Split the meeting for review.")
         current[key] = Requirement(
             id=key, description=description, quote=obs.quote,
             kind="nonfunctional" if NONFUNCTIONAL.search(description) else "functional",
@@ -213,10 +248,11 @@ def reconcile(observations: list[Observation], previous: Scope | None) -> Scope:
     superseded = {r.description for key, r in before.items() if current.get(key) != r}
     retained = [d for d in previous.deliverables if d not in superseded] if previous else []
     retained.extend(r.description for key, r in current.items() if r != before.get(key))
-    return Scope(
+    if len(current) > 120:
+        raise ValueError("Offline project exceeds 120 active requirements. Review the scope before continuing.")
+    return ProjectScope(
         requirements=list(current.values()), removals=removals,
         deliverables=list(dict.fromkeys(retained)),
-        assumptions=list(previous.assumptions) if previous else [],
         **{field: list(dict.fromkeys(notes[kind])) for kind, field in fields.items()},
     )
 
@@ -225,7 +261,7 @@ def _supported(capabilities: list[Capability]) -> set[str]:
     return {c.requirement_id for c in capabilities if c.status == "answered" and c.sources and c.answer.strip()}
 
 
-def estimate(scope: Scope, capabilities: list[Capability], previous: Document | None) -> Estimate:
+def estimate(scope: ProjectScope, capabilities: list[Capability], previous: Document | None) -> ProjectEstimate:
     """Planning bands in person-hours, including a conditional build path for gaps."""
     confirmed = _supported(capabilities)
     before = {r.id: r for r in previous.scope.requirements} if previous else {}
@@ -275,10 +311,10 @@ def estimate(scope: Scope, capabilities: list[Capability], previous: Document | 
                              assumption],
             ))
             dependencies = [task_id]
-    return Estimate(tasks=tasks)
+    return ProjectEstimate(tasks=tasks)
 
 
-def validate(scope: Scope, capabilities: list[Capability], estimate: Estimate,
+def validate(scope: ProjectScope, capabilities: list[Capability], estimate: ProjectEstimate,
              changes: Changes, agreed: Document | None) -> Validation:
     confirmed = _supported(capabilities)
     before = {r.id: r for r in agreed.scope.requirements} if agreed else {}
@@ -306,13 +342,20 @@ def _range(tasks: list[WorkItem]) -> str:
     return f"{sum(t.low_hours for t in tasks):g}–{sum(t.high_hours for t in tasks):g} person-hours"
 
 
-def proposal(scope: Scope, estimate: Estimate, validation: Validation) -> Proposal:
+def proposal(scope: ProjectScope, estimate: ProjectEstimate, validation: Validation,
+             follow_up: Changes | None = None) -> Proposal:
     extra = [t for t in estimate.tasks if set(t.requirements) & set(validation.quote_extra)]
     lead = scope.objectives[0] if scope.objectives else scope.requirements[0].description
     timeline = f"The current planning range is {_range(estimate.tasks)}. Timing depends on team capacity and review."
     if extra:
         timeline += (f" This includes {_range(extra)} for new or revised items "
                      f"({', '.join(validation.quote_extra)}) requiring a separate quote.")
+    elif follow_up and follow_up.new:
+        new = set(follow_up.new)
+        added = [t for t in estimate.tasks if set(t.requirements) <= new]
+        if added:
+            timeline += (f" This includes {_range(added)} for this meeting's additions. "
+                         "Confirm the new work with the project owner before scheduling.")
     next_steps = ["Confirm the requirements, acceptance checks and open questions with the project owner."]
     if extra:
         next_steps.append("Obtain separate approval for changed work before scheduling it.")
@@ -325,6 +368,8 @@ def proposal(scope: Scope, estimate: Estimate, validation: Validation) -> Propos
                  "and investigate gaps before committing to implementation.",
         deliverables=scope.deliverables, timeline_assumptions=timeline,
         commercial_assumptions=["The ranges are provisional and include conditional development work. "
-                                "Pricing and delivery dates require agreement."],
+                                "Pricing and delivery dates require agreement.",
+                                "Allow for one review cycle, test access and sample data. Confirm before scheduling.",
+                                *scope.assumptions],
         next_steps=next_steps,
     )

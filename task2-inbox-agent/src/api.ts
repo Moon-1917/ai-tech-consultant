@@ -4,6 +4,9 @@ import { category, emailInput, reviewInput, Problem } from "./contracts.js";
 import { comparePrompts } from "./evaluate.js";
 import type { Inbox } from "./service.js";
 
+const deletedFolder = (flag: unknown) =>
+  z.enum(["true", "false"]).optional().parse(flag) === "true";
+
 export function makeApp(inbox: Inbox) {
   const app = express();
   app.disable("x-powered-by");
@@ -29,11 +32,23 @@ export function makeApp(inbox: Inbox) {
       req.query.category === undefined
         ? undefined
         : category.parse(req.query.category);
-    res.json(inbox.store.list().filter((e) => !c || e.category === c));
+    res.json(
+      inbox.store
+        .list(deletedFolder(req.query.deleted))
+        .filter((e) => !c || e.category === c),
+    );
   });
   app.get("/emails/:id", (req, res) =>
-    res.json(inbox.store.require(req.params.id)),
+    res.json(
+      inbox.store.require(req.params.id, deletedFolder(req.query.deleted)),
+    ),
   );
+  for (const action of ["delete", "restore"] as const) {
+    app.post(`/emails/:id/${action}` as const, (req, res) => {
+      z.object({}).strict().parse(req.body);
+      res.json(inbox.move(req.params.id, action));
+    });
+  }
   app.post("/emails", async (req, res) => {
     const e = await inbox.receive(emailInput.parse(req.body));
     res.status(e.status === "blocked" ? 503 : 200).json(e);

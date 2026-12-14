@@ -26,6 +26,7 @@ class Intake(Strict):
     project: Annotated[str, StringConstraints(min_length=1, max_length=100)]
     title: Annotated[str, StringConstraints(min_length=1, max_length=160)]
     transcript: Transcript
+    expected_version: int | None = Field(default=None, ge=1, strict=True)
 
 
 class Finding(Strict):
@@ -51,15 +52,20 @@ class Removal(Strict):
     quote: Text
 
 
-class Scope(Strict):
+class ProjectScope(Strict):
     objectives: list[Text]
-    requirements: list[Requirement] = Field(max_length=40)
+    requirements: list[Requirement] = Field(max_length=120)
     deliverables: list[Text]
     exclusions: list[Text]
     constraints: list[Text]
     assumptions: list[Text]
     questions: list[Text]
     removals: list[Removal]
+
+
+class Scope(ProjectScope):
+    """Bound a single live response separately from an accumulated project."""
+    requirements: list[Requirement] = Field(max_length=40)
 
 
 class Source(BaseModel):
@@ -92,8 +98,8 @@ class WorkItem(Strict):
         return self
 
 
-class Estimate(Strict):
-    tasks: list[WorkItem] = Field(max_length=120)
+class ProjectEstimate(Strict):
+    tasks: list[WorkItem] = Field(max_length=360)
 
     @model_validator(mode="after")
     def valid_dependencies(self) -> Self:
@@ -103,6 +109,10 @@ class Estimate(Strict):
                 raise ValueError("Task IDs must be unique with prerequisites listed first")
             seen.add(task.id)
         return self
+
+
+class Estimate(ProjectEstimate):
+    tasks: list[WorkItem] = Field(max_length=120)
 
 
 class Validation(Strict):
@@ -129,9 +139,9 @@ class Changes(Strict):
 
 
 class Document(Strict):
-    scope: Scope
+    scope: ProjectScope
     capabilities: list[Capability]
-    estimate: Estimate
+    estimate: ProjectEstimate
     proposal: Proposal
     changes: Changes
     validation: Validation
@@ -144,7 +154,12 @@ class Review(Strict):
     document: Document | None = None
 
 
+class MeetingAction(Strict):
+    revision: int = Field(strict=True, ge=0)
+
+
 class MeetingSummary(Strict):
+    deleted_at: str | None = None
     mode: ProcessingMode | None = None
     id: str
     project: str

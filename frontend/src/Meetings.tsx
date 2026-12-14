@@ -5,10 +5,12 @@ import {
   FilePlus2,
   History,
   LoaderCircle,
+  RotateCcw,
+  Trash2,
   TriangleAlert,
   Workflow,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api,
   Badge,
@@ -29,6 +31,7 @@ type Requirement = { id: string; description: string; acceptance: string };
 type ChangeKind = "new" | "modified" | "removed" | "unchanged";
 const modeNames = { offline: "Offline demonstration", live: "Live AI provider" };
 type Mode = keyof typeof modeNames;
+type MeetingFeatures = { processing_modes?: Mode[]; trash?: boolean; expected_version?: boolean };
 type Artifact = Record<string, unknown> & {
   scope: { requirements: Requirement[] };
   estimate: {
@@ -55,6 +58,7 @@ type Meeting = {
   version: number;
   revision: number;
   updated_at: string;
+  deleted_at?: string | null;
   stage?: string;
   error?: string;
   transcript?: string;
@@ -252,18 +256,132 @@ function EstimateSummary({ doc }: { doc: Artifact }) {
     </>
   );
 }
+
+// This comparison is only for warnings. Project keys sent to the API stay case-sensitive.
+function similarName(name: string) {
+  return name
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\s_-]+(?:v|version\s*)?\d+$/, "")
+    .replace(/[\s\p{P}]+/gu, "");
+}
+
+function needsDraft(meeting: Meeting) {
+  return ["received", "processing", "failed", "blocked"].includes(meeting.status);
+}
+
+function Predecessor({ meeting, open }: { meeting: Meeting; open: (id: string) => void }) {
+  return (
+    <div>
+      Previous meeting · v{meeting.version} · <strong>{meeting.title}</strong>{" "}
+      <Badge>{label(meeting.status)}</Badge>
+      {meeting.deleted_at && <Badge tone="warn">Deleted</Badge>}
+      {meeting.deleted_at && !needsDraft(meeting) && (
+        <small>The saved scope still counts toward project history.</small>
+      )}
+      {needsDraft(meeting) && (
+        <div className="actions">
+          {meeting.deleted_at ? (
+            <span>
+              Restore version {meeting.version} and generate its draft before processing this follow-up.
+            </span>
+          ) : (
+            <span>This follow-up needs a draft from version {meeting.version} before processing.</span>
+          )}
+          <button type="button" onClick={() => open(meeting.id)}>
+            {meeting.deleted_at ? "View deleted meeting" : "Open previous meeting"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DeletedMeeting({ meeting, moved }: { meeting: Meeting; moved: (row: Meeting) => void }) {
+  const a = useAction();
+  return (
+    <>
+      <div className="panel-title">
+        <div>
+          <small>
+            {meeting.project} · Version {meeting.version} · Deleted {when(meeting.deleted_at!)}
+          </small>
+          <h2>{meeting.title}</h2>
+        </div>
+        <button
+          className="primary"
+          disabled={a.busy || meeting.status === "processing"}
+          onClick={() =>
+            a.perform(async () => {
+              const row = await api<Meeting>("meetings/meetings/" + meeting.id + "/restore", {
+                revision: meeting.revision,
+              });
+              moved(row);
+              a.notify("Meeting restored to Active.");
+            })
+          }
+        >
+          <RotateCcw size={16} /> Restore meeting
+        </button>
+      </div>
+      <p>
+        The version, transcript and review history are preserved. Restore this meeting to open it again.
+      </p>
+      <Problem text={a.error} />
+    </>
+  );
+}
+
 export default function Meetings() {
   const [n, update] = useState(0),
     [id, select] = useState(""),
-    [project, p] = useState(""),
+    [deleted, setDeleted] = useState(false),
+    [followUp, setFollowUp] = useState(false),
+    [existing, setExisting] = useState(""),
+    [newName, setNewName] = useState(""),
     [title, t] = useState(""),
     [transcript, write] = useState(""),
     [adding, toggle] = useState(false);
-  const list = useLoad<Meeting[]>("meetings/meetings", n),
+  const list = useLoad<Meeting[]>("meetings/meetings?include_deleted=true", n),
+    features = useLoad<MeetingFeatures>("meetings/processing-modes", n),
     a = useAction();
   const refresh = () => update((k) => k + 1);
+  const supportsTrash = features.value?.trash === true;
   const show = adding || list.value?.length === 0;
-  const selected = id || list.value?.[0]?.id;
+  const visible = list.value?.filter((row) => !!row.deleted_at === deleted);
+  const current = id ? visible?.find((row) => row.id === id) : visible?.[0];
+  function moved(row: Meeting) {
+    // Keep the same meeting selected across views. Never open an unrelated record after a move.
+    setDeleted(!!row.deleted_at);
+    select(row.id);
+    refresh();
+  }
+  const reviewPanel = useRef<HTMLElement>(null);
+  function openPrevious(mid: string) {
+    setDeleted(!!list.value?.find((row) => row.id === mid)?.deleted_at);
+    select(mid);
+    requestAnimationFrame(() => {
+      reviewPanel.current?.focus();
+      reviewPanel.current?.scrollIntoView({ block: "start" });
+    });
+  }
+  const previous =
+    current &&
+    list.value?.find((row) => row.project === current.project && row.version === current.version - 1);
+  const latest = new Map<string, Meeting>();
+  for (const row of list.value ?? []) {
+    if ((latest.get(row.project)?.version ?? 0) < row.version) latest.set(row.project, row);
+  }
+  const names = Array.from(latest.keys()).sort((a, b) => a.localeCompare(b));
+  const project = followUp ? existing : newName.trim();
+  const predecessor = latest.get(project);
+  const nextVersion = (predecessor?.version ?? 0) + 1;
+  const similar =
+    !followUp && project && !predecessor
+      ? names.filter((name) => similarName(name) === similarName(project))
+      : [];
+  const validProject =
+    !!project && followUp === !!predecessor && !!list.value && !list.loading && features.value?.expected_version === true;
   return (
     <>
       <section className="panel composer">
@@ -280,32 +398,81 @@ export default function Meetings() {
         </div>
         {show && (
           <>
+            {!features.loading && !features.value?.expected_version && (
+              <p className="note" role="status">
+                Restart the updated meeting service to enable version checks before saving.
+              </p>
+            )}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                if (!validProject) return;
                 a.perform(async () => {
-                  const v = await api<Meeting>("meetings/meetings", { project, title, transcript });
-                  refresh();
+                  let v: Meeting;
+                  try {
+                    v = await api<Meeting>("meetings/meetings", {
+                      project,
+                      title,
+                      transcript,
+                      expected_version: nextVersion,
+                    });
+                  } finally {
+                    // A concurrent intake may have changed the next version. Keep unsaved text on conflict.
+                    refresh();
+                  }
                   select(v.id);
+                  setDeleted(false);
                   toggle(false);
-                  a.notify("Transcript saved.");
+                  a.notify("Transcript saved · " + v.project + " · v" + v.version);
+                  setExisting("");
+                  setNewName("");
+                  setFollowUp(false);
                   t("");
                   write("");
                 });
               }}
             >
               <fieldset disabled={a.busy}>
+                {names.length > 0 && (
+                  <div className="tabs" role="group" aria-label="Project selection">
+                    <button type="button" aria-pressed={!followUp} onClick={() => setFollowUp(false)}>
+                      New project
+                    </button>
+                    <button type="button" aria-pressed={followUp} onClick={() => setFollowUp(true)}>
+                      Existing project
+                    </button>
+                  </div>
+                )}
                 <div className="pair">
-                  <label>
-                    Project
-                    <input
-                      required
-                      maxLength={100}
-                      value={project}
-                      onChange={(e) => p(e.target.value)}
-                      placeholder="Reuse this name for follow-ups"
-                    />
-                  </label>
+                  {followUp ? (
+                    <label>
+                      <span id="existing-project-label">Existing project</span>
+                      <select
+                        aria-labelledby="existing-project-label"
+                        required
+                        value={existing}
+                        onChange={(e) => setExisting(e.target.value)}
+                      >
+                        <option value="">Choose a project for this follow-up</option>
+                        {names.map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : (
+                    <label>
+                      Project
+                      <input
+                        required
+                        maxLength={100}
+                        value={newName}
+                        onChange={(e) => setNewName(e.target.value)}
+                        placeholder="Name this new project"
+                      />
+                    </label>
+                  )}
                   <label>
                     Meeting title
                     <input
@@ -317,6 +484,52 @@ export default function Meetings() {
                     />
                   </label>
                 </div>
+                {project && (
+                  <div className="note" role="status">
+                    {!followUp && predecessor ? (
+                      <>
+                        <strong>This project already exists.</strong> Choose a different name or continue
+                        its history.{" "}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExisting(project);
+                            setFollowUp(true);
+                          }}
+                        >
+                          Use existing project
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <strong>
+                          {project} · Next version {nextVersion}
+                        </strong>
+                        {predecessor && <Predecessor meeting={predecessor} open={openPrevious} />}
+                        {similar.length > 0 && (
+                          <div>
+                            <Badge tone="warn">Similar name</Badge> Saving creates a separate project.
+                            For a follow-up, choose an existing project instead.
+                            <div className="actions">
+                              {similar.slice(0, 3).map((name) => (
+                                <button
+                                  type="button"
+                                  key={name}
+                                  onClick={() => {
+                                    setExisting(name);
+                                    setFollowUp(true);
+                                  }}
+                                >
+                                  Use {name}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
                 <label>
                   Transcript
                   <textarea
@@ -351,7 +564,7 @@ export default function Meetings() {
                   </label>
                   <button
                     className="primary"
-                    disabled={a.busy || !project.trim() || !title.trim() || !transcript.trim()}
+                    disabled={a.busy || !validProject || !title.trim() || !transcript.trim()}
                   >
                     Save transcript
                   </button>
@@ -370,14 +583,40 @@ export default function Meetings() {
           </h2>
           <Refresh busy={list.loading} onClick={refresh} />
         </div>
+        {supportsTrash && (
+          <div className="tabs" role="group" aria-label="Meeting history view">
+            <button
+              aria-pressed={!deleted}
+              onClick={() => {
+                setDeleted(false);
+                select("");
+              }}
+            >
+              Active
+            </button>
+            <button
+              aria-pressed={deleted}
+              onClick={() => {
+                setDeleted(true);
+                select("");
+              }}
+            >
+              Deleted
+            </button>
+          </div>
+        )}
         <Problem text={list.error} />
         {list.loading && !list.value && <Loading />}
-        {list.value?.length === 0 && <p className="empty">Saved meetings will appear here.</p>}
+        {!list.loading && visible?.length === 0 && (
+          <p className="empty">
+            {deleted ? "No deleted meetings." : "Saved meetings will appear here."}
+          </p>
+        )}
         <div className="meeting-list">
-          {list.value?.map((x) => (
+          {visible?.map((x) => (
             <button
               className="record"
-              aria-pressed={selected === x.id}
+              aria-pressed={current?.id === x.id}
               key={x.id}
               onClick={() => select(x.id)}
             >
@@ -390,11 +629,41 @@ export default function Meetings() {
           ))}
         </div>
       </section>
-      {selected && <MeetingReview key={selected} id={selected} refresh={refresh} version={n} />}
+      {current && (
+        <section className="panel review" ref={reviewPanel} aria-label="Meeting review" tabIndex={-1}>
+          {current.deleted_at ? (
+            supportsTrash && <DeletedMeeting key={current.id} meeting={current} moved={moved} />
+          ) : (
+            <MeetingReview
+              key={current.id}
+              id={current.id}
+              refresh={refresh}
+              version={n}
+              previous={previous}
+              openPrevious={openPrevious}
+              moved={supportsTrash ? moved : undefined}
+            />
+          )}
+        </section>
+      )}
     </>
   );
 }
-function MeetingReview({ id, refresh, version }: { id: string; refresh: () => void; version: number }) {
+function MeetingReview({
+  id,
+  refresh,
+  version,
+  previous,
+  openPrevious,
+  moved,
+}: {
+  id: string;
+  refresh: () => void;
+  version: number;
+  previous?: Meeting;
+  openPrevious: (id: string) => void;
+  moved?: (row: Meeting) => void;
+}) {
   const base = "meetings/meetings/" + id;
   const item = useLoad<Meeting>(base, version),
     a = useAction();
@@ -447,9 +716,7 @@ function MeetingReview({ id, refresh, version }: { id: string; refresh: () => vo
       return;
     a.perform(async () => {
       // A legacy server ignores the request body and always calls the provider.
-      const modes = await api<{ processing_modes?: Mode[] }>("meetings/processing-modes").catch(
-        () => null,
-      );
+      const modes = await api<MeetingFeatures>("meetings/processing-modes").catch(() => null);
       if (!Array.isArray(modes?.processing_modes) || !modes.processing_modes.includes(mode))
         throw new Error(
           "Cannot verify this processing mode. Restart the updated meeting service and retry.",
@@ -482,7 +749,7 @@ function MeetingReview({ id, refresh, version }: { id: string; refresh: () => vo
     });
   }
   return (
-    <section className="panel review">
+    <>
       <div className="panel-title">
         <div>
           <small>
@@ -498,6 +765,34 @@ function MeetingReview({ id, refresh, version }: { id: string; refresh: () => vo
             </Badge>
           )}
           <Badge>{request ? "Processing" : stale ? "Retry available" : label(x.status)}</Badge>
+          {moved && (
+            <button
+              disabled={a.busy || item.loading || running || !!edit}
+              onClick={() =>
+                a.perform(async () => {
+                  if (
+                    !confirm(
+                      "Move “" +
+                        x.title +
+                        "” (" +
+                        x.project +
+                        ", version " +
+                        x.version +
+                        ") to Deleted? " +
+                        "You can restore it later. Its version and any approved work remain in the project history." +
+                        (note.trim() ? " Your unsaved review note will be lost." : ""),
+                    )
+                  )
+                    return;
+                  const row = await api<Meeting>(base + "/delete", { revision: x.revision });
+                  moved(row);
+                  a.notify("Meeting moved to Deleted.");
+                })
+              }
+            >
+              <Trash2 size={16} /> Delete meeting
+            </button>
+          )}
         </div>
       </div>
       <Fold title="Original transcript">
@@ -511,6 +806,11 @@ function MeetingReview({ id, refresh, version }: { id: string; refresh: () => vo
       {running && !stale && <Loading>{observed?.stage || "Processing meeting…"}</Loading>}
       {stale && <p className="note">No update for 30 minutes. A retry can replace this attempt.</p>}
       {!request && <Problem text={a.error || x.error} />}
+      {retryable && !request && previous && (
+        <div className="note">
+          <Predecessor meeting={previous} open={openPrevious} />
+        </div>
+      )}
       {retryable && !request && (
         <>
           <label>
@@ -527,7 +827,11 @@ function MeetingReview({ id, refresh, version }: { id: string; refresh: () => vo
             </select>
           </label>
           <div className="actions">
-            <button className="primary" disabled={a.busy || item.loading} onClick={processMeeting}>
+            <button
+              className="primary"
+              disabled={a.busy || item.loading || (previous && needsDraft(previous))}
+              onClick={processMeeting}
+            >
               Generate scope and estimate
             </button>
             <small id="processing-mode-help" aria-live="polite">
@@ -661,6 +965,6 @@ function MeetingReview({ id, refresh, version }: { id: string; refresh: () => vo
           ))}
         </ol>
       </Fold>
-    </section>
+    </>
   );
 }
