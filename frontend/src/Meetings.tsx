@@ -31,7 +31,7 @@ type Requirement = { id: string; description: string; acceptance: string };
 type ChangeKind = "new" | "modified" | "removed" | "unchanged";
 const modeNames = { offline: "Offline demonstration", live: "Live AI provider" };
 type Mode = keyof typeof modeNames;
-type MeetingFeatures = { processing_modes?: Mode[]; trash?: boolean; expected_version?: boolean };
+type MeetingFeatures = { processing_modes?: Mode[]; trash?: boolean; expected_version?: boolean; regenerate?: boolean };
 type Artifact = Record<string, unknown> & {
   scope: { requirements: Requirement[] };
   estimate: {
@@ -44,7 +44,7 @@ type Artifact = Record<string, unknown> & {
       requirements: string[];
     }[];
   };
-  changes: Record<ChangeKind, string[]>;
+  changes: Record<ChangeKind, string[]> & { details?: string[]; deferred?: string[] };
   capabilities: { requirement_id: string; status: string; answer: string; sources: Source[] }[];
   validation: { quote_extra: string[] };
 };
@@ -79,6 +79,12 @@ function Changes({ doc, previous }: { doc: Artifact; previous: Requirement[] }) 
   const ids: ChangeKind[] = ["new", "modified", "removed", "unchanged"];
   return (
     <>
+      {!!doc.changes.deferred?.length && <p>Deferred from earlier scope · {doc.changes.deferred.join(", ")}</p>}
+      {!!doc.changes.details?.length && (
+        <Fold title="Evidence, decisions and effort">
+          <Fields value={doc.changes.details} />
+        </Fold>
+      )}
       {ids.map((kind) => (
         <div key={kind}>
           <strong>
@@ -642,6 +648,7 @@ export default function Meetings() {
               previous={previous}
               openPrevious={openPrevious}
               moved={supportsTrash ? moved : undefined}
+              canRegenerate={features.value?.regenerate === true}
             />
           )}
         </section>
@@ -656,6 +663,7 @@ function MeetingReview({
   previous,
   openPrevious,
   moved,
+  canRegenerate,
 }: {
   id: string;
   refresh: () => void;
@@ -663,6 +671,7 @@ function MeetingReview({
   previous?: Meeting;
   openPrevious: (id: string) => void;
   moved?: (row: Meeting) => void;
+  canRegenerate: boolean;
 }) {
   const base = "meetings/meetings/" + id;
   const item = useLoad<Meeting>(base, version),
@@ -854,7 +863,23 @@ function MeetingReview({
             </div>
           </div>
           {x.mode === "offline" && (
-            <small>Offline-generated · Estimates use local rules and are subject to human review.</small>
+            <small>Deterministic offline demonstration · Estimates and acceptance checks require review.</small>
+          )}
+          {canRegenerate && !edit && (
+            <div className="actions">
+              <button disabled={a.busy || running} onClick={() => {
+                if (!confirm("Create a new offline draft from this transcript? The saved revision and any approvals remain in history. Follow-ups use the preceding meeting’s current scope.")) return;
+                a.perform(async () => {
+                  await api(base + "/regenerate", { revision: x.revision });
+                  setNote("");
+                  refresh();
+                  a.notify("New offline draft ready. Earlier documents are in Version history.");
+                });
+              }}>
+                {a.busy ? "Working…" : "Regenerate offline"}
+              </button>
+              <small>{x.version > 1 ? "Update earlier meetings first. " : ""}Saves a new revision for review.</small>
+            </div>
           )}
           <SeparateQuote doc={doc} approved={x.status === "approved"} />
           {Object.entries(edit || doc).map(([k, v]) => (
@@ -952,7 +977,7 @@ function MeetingReview({
               {h.mode && <Badge tone="info">{modeNames[h.mode]}</Badge>}
               <time dateTime={h.at}>{when(h.at)}</time>
               {h.note && <p>{h.note}</p>}
-              {["draft", "submit", "approve", "reject", "edit"].includes(h.action) && (
+              {["draft", "regenerate", "submit", "approve", "reject", "edit"].includes(h.action) && (
                 <button
                   type="button"
                   onClick={() => showRevision(revision === h.revision ? null : h.revision)}

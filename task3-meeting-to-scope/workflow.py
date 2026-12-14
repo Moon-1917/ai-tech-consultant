@@ -13,7 +13,7 @@ from pydantic import BaseModel, ValidationError
 from consultant_ai import generate, provider, selected_model
 import offline
 from models import (Capability, Changes, Document, Estimate, Findings, Proposal,
-                    ProjectEstimate, ProjectScope, Scope, Validation)
+                    ProjectEstimate, ProjectScope, Scope, Validation, OfflineScope, OfflineChanges, Requirement)
 
 
 class WorkflowError(Exception):
@@ -75,13 +75,43 @@ def compare(scope: ProjectScope, previous: ProjectScope | None, transcript: str)
             raise WorkflowError("Requirement quote absent from transcript")
         if prior is None:
             added.append(key)
-        elif item.model_dump(exclude={"quote"}) == prior.model_dump(exclude={"quote"}):
+        elif substantive(item) == substantive(prior):
             # A client may confirm the same agreed work with a new quote.
             unchanged.append(key)
         else:
             modified.append(key)
-    return Changes(unchanged=unchanged, modified=modified, new=added,
-                   removed=sorted(removals))
+    changes = Changes(unchanged=unchanged, modified=modified, new=added, removed=sorted(removals))
+    if not isinstance(scope, OfflineScope):
+        return changes
+    details = [f"Unchanged {key} · Same scope and acceptance checks · {before[key].description}" for key in unchanged]
+    for key in added + modified:
+        reason = ("Added " + key + " · No baseline match" if key in added else
+                  "Modified " + key + " · Replaces " + before[key].description)
+        details.append(f"{reason} → {after[key].description} · Evidence: {after[key].quote}")
+    deferred = []
+    for item in scope.removals:
+        label = "Removed"
+        if item.quote in scope.future:
+            label = "Deferred"
+            deferred.append(item.requirement_id)
+            changes.removed.remove(item.requirement_id)
+        details.append(f"{label} {item.requirement_id} · {before[item.requirement_id].description} · Evidence: {item.quote}")
+    details += ["Deferred · " + s for s in scope.future if s not in getattr(previous, "future", [])]
+    details += ["Unresolved · " + s for s in scope.questions if s not in getattr(previous, "questions", [])]
+    return OfflineChanges(**changes.model_dump(), details=details, deferred=deferred)
+
+
+def substantive(item):
+    return item.model_dump(include={"id", "description", "acceptance", "kind"})
+
+
+def provider_scope(scope):
+    """Project a local scope into the legacy provider contract without local annotations."""
+    if not scope:
+        return None
+    data = scope.model_dump(include=set(Scope.model_fields) - {"requirements"})
+    data["requirements"] = [r.model_dump(include=set(Requirement.model_fields)) for r in scope.requirements]
+    return data
 
 
 class BrainResponse(BaseModel):
@@ -98,7 +128,8 @@ async def lookup(client: httpx.AsyncClient, requirement, *, local=False) -> Capa
             if local:
                 # A legacy /query server could ignore a new mode field and call
                 # a paid model. This distinct endpoint fails closed on old builds.
-                response = await client.post("/evidence/offline", json={"requirement": requirement.description})
+                description = offline.evidence_query(requirement.description)
+                response = await client.post("/evidence/offline", json={"requirement": description})
             else:
                 response = await client.post("/query", json={"question": question})
         except httpx.TransportError as exc:
@@ -123,6 +154,10 @@ async def lookup(client: httpx.AsyncClient, requirement, *, local=False) -> Capa
             if body.sources and not data.get("evidence_ids"):
                 raise ValueError("Missing evidence IDs")
         result = Capability(requirement_id=requirement.id, **body.model_dump())
+        if local and description != requirement.description and result.status == "answered":
+            if not all(word in result.answer.lower() for word in ("free", "paid")):
+                result.status = "escalated"
+                result.answer = "Related plan setup only. Confirm free and paid tier support."
         if result.status == "answered" and (not result.sources or not result.answer.strip()):
             raise ValueError("Answered without evidence")
         for source in result.sources:
@@ -138,8 +173,8 @@ async def lookup(client: httpx.AsyncClient, requirement, *, local=False) -> Capa
 def required_quotes(scope: ProjectScope, agreed: Document | None) -> list[str]:
     if not agreed:
         return []
-    prior = {r.id: r.model_dump(exclude={"quote"}) for r in agreed.scope.requirements}
-    return [r.id for r in scope.requirements if r.model_dump(exclude={"quote"}) != prior.get(r.id)]
+    prior = {r.id: substantive(r) for r in agreed.scope.requirements}
+    return [r.id for r in scope.requirements if substantive(r) != prior.get(r.id)]
 
 
 def validate_estimate(scope: ProjectScope, capabilities: list[Capability], estimate: ProjectEstimate) -> None:
@@ -165,14 +200,14 @@ def validate_plan(scope: ProjectScope, capabilities: list[Capability], estimate:
 
 
 async def produce_offline(transcript: str, previous: Document | None, agreed: Document | None,
-                          stage: Callable[[str], Awaitable[None]]) -> Document:
+                          stage: Callable[[str], Awaitable[None]], *, version=1) -> Document:
     """Deterministic processing is isolated from all generative transports."""
     try:
         await stage("Reading transcript")
         observations = await asyncio.to_thread(offline.read, transcript)
         await stage("Reconciling scope")
         baseline = previous.scope if previous else None
-        scope = offline.reconcile(observations, baseline)
+        scope = offline.reconcile(observations, baseline, version)
         changes = compare(scope, baseline, transcript)
         await stage("Checking product documentation")
         url = os.getenv("KNOWLEDGE_URL", "http://127.0.0.1:8001")
@@ -180,8 +215,14 @@ async def produce_offline(transcript: str, previous: Document | None, agreed: Do
         if (target.scheme != "http" or target.hostname not in {"127.0.0.1", "localhost", "::1"}
                 or target.username is not None or target.path not in {"","/"} or target.query or target.fragment):
             raise WorkflowError("Offline mode requires a loopback Knowledge Brain address.", 503)
-        async with httpx.AsyncClient(base_url=url, timeout=90, trust_env=False, follow_redirects=False) as client:
-            capabilities = [await lookup(client, r, local=True) for r in scope.requirements]
+        if offline.learning(scope):
+            capabilities = [Capability(requirement_id=r.id, status="escalated", sources=[],
+                                       answer="Product fit unverified. Evaluate a learning management system "
+                                              "using relevant LMS documentation and a trial account.")
+                            for r in scope.requirements]
+        else:
+            async with httpx.AsyncClient(base_url=url, timeout=90, trust_env=False, follow_redirects=False) as client:
+                capabilities = [await lookup(client, r, local=True) for r in scope.requirements]
         await stage("Estimating effort")
         estimate = offline.estimate(scope, capabilities, previous)
         validate_estimate(scope, capabilities, estimate)
@@ -191,7 +232,13 @@ async def produce_offline(transcript: str, previous: Document | None, agreed: Do
         if not set(required_quotes(scope, agreed)) <= set(findings.quote_extra):
             raise WorkflowError("Changed work needs a separate quote before drafting.", 422)
         await stage("Drafting proposal")
-        proposal = offline.proposal(scope, estimate, findings, changes if previous else None)
+        if previous:
+            for index, detail in enumerate(changes.details):
+                if detail.startswith(("Added ", "Modified ")):
+                    key = detail.split()[1]
+                    tasks = [t for t in estimate.tasks if key in t.requirements]
+                    changes.details[index] += " · Package total (shared where grouped): " + offline._range(tasks)
+        proposal = offline.proposal(scope, estimate, findings, changes if previous else None, previous)
         return Document(scope=scope, changes=changes, estimate=estimate, capabilities=capabilities,
                         proposal=proposal, validation=findings)
     except ValidationError:
@@ -248,7 +295,7 @@ async def produce(transcript: str, previous: Document | None, agreed: Document |
                         "only this revision's removals. Expose ambiguity as questions with measurable "
                         "acceptance conditions subject to confirmation.",
                         {"observations": observations,
-                         "previous_scope": baseline.model_dump() if baseline else None}, Scope,
+                         "previous_scope": provider_scope(baseline)}, Scope,
                          lambda value: compare(value, baseline, transcript))
     changes = compare(scope, baseline, transcript)
     await stage("Checking product documentation")
@@ -269,7 +316,7 @@ async def produce(transcript: str, previous: Document | None, agreed: Document |
                            "by requirement ID. If nothing has been approved, distinguish tentative scope "
                            "from agreed work.", {**inputs, "estimate": estimate.model_dump(),
                            "delta": changes.model_dump(), "last_approved_scope":
-                           agreed.scope.model_dump() if agreed else None}, Validation,
+                           provider_scope(agreed.scope) if agreed else None}, Validation,
                            lambda value: validate_extra(scope, value))
     findings.quote_extra = list(dict.fromkeys([*findings.quote_extra, *required_quotes(scope, agreed)]))
     await stage("Drafting proposal")

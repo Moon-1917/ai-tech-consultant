@@ -168,6 +168,50 @@ def approved_baseline(db, row):
     return Document.model_validate_json(approved["snapshot"]) if approved else None
 
 
+def project_inputs(db, row):
+    """Resolve the exact project predecessor, separately from the signed baseline."""
+    prior = row["version"] - 1
+    if not prior:
+        return None, None
+    previous = db.execute("""SELECT meetings.*, deleted_at FROM meetings
+                           LEFT JOIN meeting_trash ON meeting_id=id WHERE project=? AND version=?""",
+                          (row["project"], prior)).fetchone()
+    if previous is None:
+        raise HTTPException(409, f"Missing version {prior} in this project. Check project history.")
+    if previous["status"] not in {"draft", "review", "approved", "rejected"} or not previous["document"]:
+        if previous["deleted_at"]:
+            raise HTTPException(409, f"Restore and process the preceding meeting (version {prior}) first.")
+        raise HTTPException(409, f"Process the preceding meeting in this project first (version {prior}).")
+    return previous["document"], approved_baseline(db, row)
+
+
+def regeneration_inputs(db, mid, revision):
+    row = require(db, mid)
+    if row["revision"] != revision or row["status"] not in {"draft", "review", "approved", "rejected"}:
+        raise HTTPException(409, "Regeneration requires the current completed revision. Refresh this meeting.")
+    snapshot = db.execute("SELECT snapshot FROM history WHERE meeting_id=? AND revision=?",
+                          (mid, revision)).fetchone()
+    if not row["document"] or not snapshot or snapshot[0] != row["document"]:
+        raise HTTPException(409, "The current revision has no matching archived document.")
+    return row["transcript"], row["version"], *project_inputs(db, row)
+
+
+def save_regeneration(mid, revision, inputs, document):
+    # Perform all I/O before this short transaction. Recheck both the target and
+    # its sources so a concurrent edit, approval or deletion wins over stale work.
+    with connection(write=True) as db:
+        if regeneration_inputs(db, mid, revision) != inputs:
+            raise HTTPException(409, "Project history changed. Check the preceding scope and retry.")
+        value, at, rev = document.model_dump_json(), now(), revision + 1
+        db.execute("""UPDATE meetings SET status='draft',document=?,revision=?,updated_at=?,
+                      base_document=?,error=NULL,stage=NULL,lease=NULL WHERE id=?""",
+                   (value, rev, at, inputs[2], mid))
+        db.execute("INSERT INTO history VALUES(?,?,'regenerate',?,?,?)",
+                   (mid, rev, at, f"Offline draft regenerated from revision {revision}.", value))
+        db.execute("INSERT INTO processing_modes VALUES(?,?,'offline')", (mid, rev))
+    return detail(mid)
+
+
 def begin(mid, mode: ProcessingMode = "live"):
     with connection(write=True) as db:
         row = require(db, mid)
@@ -175,20 +219,7 @@ def begin(mid, mode: ProcessingMode = "live"):
         retry = row["status"] == "processing" and row["updated_at"] < stale
         if row["status"] not in ("received", "blocked", "failed") and not retry:
             raise HTTPException(409, "Meeting is running or already has a draft")
-        previous, approved = None, None
-        if row["version"] > 1:
-            prior_version = row["version"] - 1
-            previous = db.execute("""SELECT meetings.*, deleted_at FROM meetings
-                                   LEFT JOIN meeting_trash ON meeting_id=id WHERE project=? AND version=?""",
-                                  (row["project"], prior_version)).fetchone()
-            if previous is None:
-                raise HTTPException(409, f"Missing version {prior_version} in this project. Check project history.")
-            if previous["status"] not in {"draft", "review", "approved", "rejected"} or not previous["document"]:
-                if previous["deleted_at"]:
-                    raise HTTPException(409, f"Restore and process the preceding meeting (version {prior_version}) first.")
-                raise HTTPException(409, f"Process the preceding meeting in this project first (version {prior_version}).")
-            approved = approved_baseline(db, row)
-        base = previous["document"] if previous else None
+        base, approved = project_inputs(db, row)
         baseline = Document.model_validate_json(base) if base else None
         if mode == "live" and baseline and len(baseline.scope.requirements) > 40:
             raise HTTPException(409, "This baseline exceeds 40 requirements. Use Offline demonstration to preserve it.")
@@ -197,7 +228,7 @@ def begin(mid, mode: ProcessingMode = "live"):
                    (mid, row["revision"] + 1, mode))
         db.execute("""UPDATE meetings SET status='processing',stage='Starting',lease=?,updated_at=?,
                       base_document=?,error=NULL WHERE id=?""", (lease, now(), base, mid))
-        return row["transcript"], baseline, approved, lease
+        return row["transcript"], baseline, approved, row["version"], lease
 
 
 def progress(mid, lease, label):

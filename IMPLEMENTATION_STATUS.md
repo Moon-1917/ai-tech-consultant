@@ -37,7 +37,7 @@
 
 ## Verification and priorities
 
-On 14 December, `python verify.py` passed 250 tests with zero failures. Shared and HTTP integration 55, Knowledge 94, Inbox 40 and Meetings 61. Inbox compilation, frontend type checking and Vite build passed. A separate Windows launch checked 15 GET routes, mode discovery, all six offline stages and reversible deletion across the three modules in Edge using an isolated database copy. The meeting used real local retrieval. Provider regressions used fixtures. The December 13 retrieval and image measurements above refer to the earlier corpus snapshot.
+On 14 December, `python verify.py` passed 268 tests with zero failures or skips. Shared and HTTP integration 55, Knowledge 94, Inbox 40 and Meetings 79. Inbox compilation, frontend type checking and Vite build passed. Windows verification on isolated data covered three offline transcript replays, project baselines, six scope and estimate downloads, the proposal approval gate and version history in Edge. Earlier checks covered reversible deletion across the three modules. Provider regressions used fixtures. No live model quality is inferred from these checks. The December 13 retrieval and image measurements above refer to the earlier corpus snapshot.
 
 1. **Critical.** Resolve the Claude and comparison evidence gap with the evaluator within the zero budget. Record three genuine role-plays, use their transcripts and record the demo. Never describe mocked output as live.
 2. **High.** Confirm the saved failing workflow with authorized model access if available. Review actual answers and image interpretation. Preserve the complete chat history and verify the rejected-answer example.

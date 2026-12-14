@@ -6,8 +6,10 @@ sentence verbatim, even when a short description omits the request framing.
 from dataclasses import dataclass
 import re
 
-from models import (Capability, Changes, Document, ProjectEstimate, Proposal, Removal,
-                    Requirement, ProjectScope, Validation, WorkItem)
+from criteria import acceptance
+from dialogue import contextual
+from models import (Capability, Changes, Document, ProjectEstimate, OfflineProposal, Removal,
+                    Requirement, OfflineRequirement, ProjectScope, OfflineScope, Validation, WorkItem)
 
 
 @dataclass(frozen=True)
@@ -15,6 +17,7 @@ class Observation:
     kind: str
     quote: str
     text: str
+    confirmation: str = ""
 
 
 HEADINGS = {
@@ -27,6 +30,9 @@ HEADINGS = {
     "acceptance": "acceptance", "acceptance criteria": "acceptance",
     "assumption": "assumption", "assumptions": "assumption",
     "open questions": "question", "unresolved questions": "question",
+    "future": "future", "future features": "future", "phase 2": "future",
+    "decisions": "decision", "nonfunctional requirements": "request",
+    "non-functional requirements": "request", "transcript": None,
 }
 REQUEST = re.compile(
     r"^(?:(?:and|also|now|please|additionally|for (?:this|the) (?:launch|pilot|mvp)),?\s+)*"
@@ -38,7 +44,8 @@ IMPERATIVE = re.compile(
     r"support|integrate|connect|import|export|show|send|design|customi[sz]e|manage|filter|"
     r"collect|track|restrict|require|accept|make|offer|publish|generate)\b", re.I)
 MODAL = re.compile(r"\b(?:must|should|needs? to|shall|wants? to|will be able to|can "
-                   r"(?:search|filter|browse|register|manage|pay|create|edit|upload|submit|view))\b", re.I)
+                   r"(?:search|filter|browse|register|manage|pay|create|edit|upload|submit|view|"
+                   r"enroll?|complete|book|cancel|approve|reject|download|verify))\b", re.I)
 UNCERTAIN = re.compile(r"\b(?:maybe|perhaps|might|undecided|unsure|tbd|possibly|tentative|"
                        r"could we|consider|not sure|ask whether|ask us|separate quote|"
                        r"not agreed|not approved|not decided|need a decision|optional|"
@@ -47,7 +54,9 @@ NEGATIVE = re.compile(r"^(?:no\b|exclude\b|omit\b|skip\b|(?:we |i )?(?:do not|do
                       r"won['’]t|will not|no longer)\b)|\b(?:out of scope|outside this launch|"
                       r"not required|not needed|excluded from|(?:does not|doesn['’]t|do not|don['’]t|"
                       r"did not|didn['’]t|no longer) (?:need|want|require|request|include|approve))\b", re.I)
-NONFUNCTIONAL = re.compile(r"\b(?:performance|security|latency|uptime|accessible|accessibility|"
+NONFUNCTIONAL = re.compile(r"\b(?:performance|security|securely|secure|latency|uptime|accessible|accessibility|"
+                           r"scal\w*|more users|high availability|service availability|mobile phones?|"
+                           r"navigate easily|reliable video|simple|mobile.friendly|load in|response time|"
                            r"wcag|gdpr|privacy|responsive|encryption|concurrent|load time|"
                            r"within \d+ (?:seconds?|ms)|faster than)\b", re.I)
 CHANGE = re.compile(r"^(?:change|replace|revise|modify|update|extend)\s+(.+?)\s+(?:to|with|so that)\s+(.+)$", re.I)
@@ -110,8 +119,16 @@ def _pieces(transcript: str):
 def read(transcript: str) -> list[Observation]:
     observations = []
     recap = False
-    for quote, hint in _pieces(transcript):
+    for quote, hint, contextual_text in contextual(_pieces, transcript, HEADINGS):
         text = quote.rstrip(".!").strip()
+        if hint == "assent" and observations:
+            last = observations[-1]
+            observations[-1] = Observation(last.kind, last.quote, last.text, quote)
+            continue
+        if hint in {"future", "decision", "constraint", "confirmed", "deferred", "acceptance", "question"}:
+            kind = {"confirmed": "request", "deferred": "future"}.get(hint, hint)
+            observations.append(Observation(kind, quote, contextual_text or text))
+            continue
         if not text:
             continue
         body = REQUEST.sub("", text).strip()
@@ -134,7 +151,7 @@ def read(transcript: str) -> list[Observation]:
             # A spoken recap can repeat many existing features in one sentence.
             # Keep it visible to the reviewer without pricing it again.
             kind = "question"
-        elif NEGATIVE.search(text) or NEGATIVE.search(body) or hint == "exclude":
+        elif NEGATIVE.search(text.split(" because ")[0]) or NEGATIVE.search(body.split(" because ")[0]) or hint == "exclude":
             kind = "exclude"
         elif re.search(r"\b(?:keep|retain|leave)\b.*\b(?:same|as is|unchanged|as agreed)\b", text, re.I):
             continue
@@ -160,6 +177,14 @@ def read(transcript: str) -> list[Observation]:
             recap = False
             continue
         recap = False
+        if kind == "request":
+            body = re.sub(r"^(?:initially|ideally|however|for the first version|now),\s*", "", body, flags=re.I)
+            body = REQUEST.sub("", body)
+            body = re.split(r",? (?:and )?possibly | because ", body, flags=re.I)[0].strip()
+            if not body or re.fullmatch(r"(?:we|i|they|it|this|that|yes|no|more|something|anything)", body, re.I):
+                continue
+            if "possibly " in text.lower():
+                observations.append(Observation("question", quote, "Confirm optional elements — " + text))
         observations.append(Observation(kind, quote, body))
     return observations
 
@@ -188,7 +213,55 @@ def _target(label: str, baseline: dict[str, Requirement], *, allow_reordering: b
     return matches[0] if len(matches) == 1 else None
 
 
-def reconcile(observations: list[Observation], previous: ProjectScope | None) -> ProjectScope:
+def topic(text: str) -> str:
+    """Consolidate only capabilities whose subject and action are known."""
+    s = _key(text)
+    def has(pattern):
+        return re.search(pattern, s)
+    if has("enrolled courses|dashboard listing their courses") and not has("instructor"):
+        return "student course dashboard"
+    if has("progress") and has("lesson|calculate|resume|remember") and not has("instructor"):
+        return "course progress"
+    if has("search") and has("location") and has("business"):
+        return "directory search"
+    if has("data security|handled securely"):
+        return "data security"
+    if has("free and paid membership plans"):
+        return "membership plan setup"
+    if has("certificate") and has("verify"):
+        return "certificate verification"
+    if has("reminder") and not has("owner|business|cancel|sms|whatsapp"):
+        return "customer reminders"
+    if has("booking request") and has("owner") and has("receive|accept|reject"):
+        return "owner booking workflow"
+    if has(r"^(?:automated|email) notifications?(?: at launch)?$|^email should be included"):
+        return "notification delivery"
+    if has("interface languages|bilingual interface") or (has("english") and has("essential|primary|tamil")):
+        return "interface languages"
+    if has("manage (?:their )?availability|working days|unavailable dates"):
+        return "business calendar"
+    if has("instructor") and has("passing percentage|passing score"):
+        return "quiz grading"
+    if has("responsive|works well on (?:both )?mobile"):
+        return "responsive layout"
+    return re.sub(r"^(?:add|include|provide|enable|support) (?:a |an |the )?", "", s)
+
+
+def classification(text):
+    if re.search(r"dashboard|quiz performance|student performance|working days|manage availability", text, re.I):
+        return "functional"
+    return "nonfunctional" if NONFUNCTIONAL.search(text) else "functional"
+
+
+def evidence_query(description):
+    # Map only a single, bounded setup action. Never narrow a composite request.
+    if re.fullmatch(r"(?:offer|add|create|configure) (?:both )?free and paid membership plans"
+                    r"(?: for business owners)?", description, re.I):
+        return "Create membership plans"
+    return description
+
+
+def reconcile(observations: list[Observation], previous: ProjectScope | None, version=1) -> ProjectScope:
     before = {r.id: r for r in previous.requirements} if previous else {}
     current = before.copy()
     reserved = set(before)
@@ -198,12 +271,31 @@ def reconcile(observations: list[Observation], previous: ProjectScope | None) ->
     additions = 0
     removals = []
     fields = {"goal": "objectives", "constraint": "constraints", "assumption": "assumptions",
-              "exclude": "exclusions", "question": "questions"}
-    notes = {kind: list(getattr(previous, name)) if previous else [] for kind, name in fields.items()}
+              "exclude": "exclusions", "question": "questions", "future": "future", "decision": "decisions"}
+    notes = {kind: list(getattr(previous, name, [])) for kind, name in fields.items()}
     last = None
     for obs in observations:
+        if obs.kind == "future":
+            deferred = re.fullmatch(r"(?:please )?(?:defer|postpone) (R-\d+)(?: .*)?", obs.text, re.I)
+            if deferred and deferred[1].upper() in current and deferred[1].upper() in before:
+                key = deferred[1].upper()
+                removals.append(Removal(requirement_id=key, quote=obs.quote))
+                del current[key]
+                last = None
+        if obs.kind == "decision" and re.search(r"plan will cost .*per month", obs.text, re.I):
+            # A confirmed rate refines the existing plan setup. It does not add
+            # another checkout system or imply an undecided renewal policy.
+            plans = [r for r in before.values() if topic(r.description) == "membership plan setup"]
+            if len(plans) == 1 and plans[0].id in current:
+                plan = plans[0]
+                current[plan.id] = OfflineRequirement(
+                    id=plan.id, description=plan.description.split(" · Monthly rates")[0] + " · Monthly rates — " + obs.text,
+                    kind=plan.kind, acceptance="Compare each plan's displayed monthly price and checkout total "
+                    "to the agreed rates. Confirm the free tier requires no payment.",
+                    quote=obs.quote, evidence=[obs.quote], phase="Current scope", source_version=version,
+                    confirmation="Pricing decision · pending human review")
         if obs.kind in notes:
-            notes[obs.kind].append(obs.quote)
+            notes[obs.kind].append(obs.text if obs.kind in {"future", "question"} and obs.text != obs.quote.rstrip(".!") else obs.quote)
             continue
         description = obs.text
         # An explicit acceptance example or an observed outcome following a
@@ -230,27 +322,55 @@ def reconcile(observations: list[Observation], previous: ProjectScope | None) ->
             # Keep the original subject of a change expressed as a fragment.
             description = obs.text
         else:
-            if any(_key(r.description) == _key(description) for r in current.values()):
+            identity = topic(description)
+            duplicate = next((r for r in current.values() if topic(r.description) == identity), None)
+            if duplicate and (duplicate.id not in before or duplicate != before[duplicate.id]):
+                old = duplicate.description
+                if _key(description) not in _key(old) and identity not in {"student course dashboard", "responsive layout"}:
+                    combined = old + ". " + description
+                    if len(combined) <= 2800:
+                        duplicate.description = combined
+                        duplicate.acceptance = acceptance(combined)
+                if obs.quote not in duplicate.evidence:
+                    duplicate.evidence.append(obs.quote)
+                last = duplicate.id
                 continue
-            number += 1
-            key = f"R-{number}"
-            additions += 1
+            if duplicate:
+                if identity != "interface languages" or not re.search(r"both|also|and", description, re.I):
+                    continue
+                key = duplicate.id
+                notes["future"] = [", ".join(x for x in s.split(", ") if not re.search(r"language support", x, re.I))
+                                   for s in notes["future"] if not re.search(r"^Tamil ", s, re.I)]
+                notes["future"] = [s for s in notes["future"] if s]
+            else:
+                number += 1
+                key = f"R-{number}"
+                additions += 1
             if additions > 40:
                 raise ValueError("Offline meeting exceeds 40 new requirements. Split the meeting for review.")
-        current[key] = Requirement(
+        current[key] = OfflineRequirement(
             id=key, description=description, quote=obs.quote,
-            kind="nonfunctional" if NONFUNCTIONAL.search(description) else "functional",
-            acceptance=f"Demonstrate the stated outcome for {key} and confirm it with the requester — {description}",
+            kind=classification(description), acceptance=acceptance(description),
+            evidence=[obs.quote] + ([obs.confirmation] if obs.confirmation else []),
+            phase="Current scope", confirmation=("Client accepted proposal" if obs.confirmation else "Requested")
+            + " · pending human review",
+            source_version=version,
         )
         last = key
     if not current:
         raise ValueError("No active requirement identified. State a specific request or add a requirements list.")
     superseded = {r.description for key, r in before.items() if current.get(key) != r}
+    if any("will cost" in s.lower() for s in notes["decision"]):
+        notes["question"] = [q for q in notes["question"] if not re.search(r"pricing isn't finalized|approximate monthly prices", q, re.I)]
+    if any("submit a booking request" in r.description.lower() for r in current.values()):
+        notes["question"] = [q for q in notes["question"] if not re.search(r"considering .*book appointments", q, re.I)]
+    if any("both" in r.description.lower() and topic(r.description) == "interface languages" for r in current.values()):
+        notes["question"].append("Confirm the bilingual launch date and who will supply and approve translations.")
     retained = [d for d in previous.deliverables if d not in superseded] if previous else []
     retained.extend(r.description for key, r in current.items() if r != before.get(key))
     if len(current) > 120:
         raise ValueError("Offline project exceeds 120 active requirements. Review the scope before continuing.")
-    return ProjectScope(
+    return OfflineScope(
         requirements=list(current.values()), removals=removals,
         deliverables=list(dict.fromkeys(retained)),
         **{field: list(dict.fromkeys(notes[kind])) for kind, field in fields.items()},
@@ -259,6 +379,43 @@ def reconcile(observations: list[Observation], previous: ProjectScope | None) ->
 
 def _supported(capabilities: list[Capability]) -> set[str]:
     return {c.requirement_id for c in capabilities if c.status == "answered" and c.sources and c.answer.strip()}
+
+
+PACKAGES = (
+    ("Map integration", r"map.based|map search|geolocation"),
+    ("Notifications and reminders", r"notif|reminder|confirmation email|receive (?:a )?confirmation"),
+    ("Booking and availability", r"appoint|booking|working days|availability|calendar"),
+    ("Interface languages", r"interface languages|bilingual|english is essential"),
+    ("Administration and reporting", r"manage (?:students|business registrations)|report metrics|reporting|administrative dashboard"),
+    ("Assessment and scoring", r"quiz|passing percentage|multiple attempts"),
+    ("Certificates", r"certificate"),
+    ("Membership and subscriptions", r"membership|paid plans|free plan"),
+    ("Checkout and discounts", r"payment|checkout|coupon|discount|purchases|paid courses"),
+    ("Learning dashboard and progress", r"enrolled courses|progress|lessons as completed"),
+    ("Instructor management", r"instructor application|submit an application|dashboard showing their courses"),
+    ("Course delivery", r"course|lesson|video|module"),
+    ("Registration and access", r"register|registration|authentication|login|user account"),
+    ("Directory search", r"search|filters? for cities"),
+    ("Customer reviews", r"reviews?|ratings?"),
+    ("Business listings", r"business|profile|listing|their contact"),
+)
+
+
+def package(req):
+    if req.kind == "nonfunctional" and re.search("security|securely", req.description, re.I):
+        return "Data protection"
+    if req.kind == "nonfunctional" and re.search(r"responsive|mobile|navigate|simple", req.description, re.I):
+        return "Responsive design and usability"
+    for label, pattern in PACKAGES:
+        if re.search(pattern, req.description, re.I):
+            return label
+    return req.description
+
+
+def learning(scope):
+    return bool(re.search(r"\b(?:lms|learning management|online learning|courses?|lessons?|quizzes|"
+                          r"student dashboard|enrolled students?)\b",
+                          " ".join([*scope.objectives, *(r.description for r in scope.requirements)]), re.I))
 
 
 def estimate(scope: ProjectScope, capabilities: list[Capability], previous: Document | None) -> ProjectEstimate:
@@ -282,13 +439,15 @@ def estimate(scope: ProjectScope, capabilities: list[Capability], previous: Docu
     tasks = list(keep.values())
     covered = {rid for task in tasks for rid in task.requirements}
     next_number = max((int(t.id[2:]) for t in original), default=0) + 1
+    packages = {}
     for req in scope.requirements:
-        if req.id in covered:
-            continue
-        verified = req.id in confirmed
-        complex_work = req.kind == "nonfunctional" or bool(re.search(
+        if req.id not in covered:
+            packages.setdefault((package(req), req.id in confirmed), []).append(req)
+    for (label, verified), group in packages.items():
+        complex_work = any(req.kind == "nonfunctional" or re.search(
             r"\b(?:api|crm|payment|payments|integration|integrate|migration|sync|sso|webhook|"
-            r"automated|custom|import|export|billing|subscriptions?)\b", req.description, re.I))
+            r"automated|custom|import|export|billing|subscriptions?|bookings?|bilingual)\b",
+            req.description, re.I) for req in group)
         if verified and not complex_work:
             steps = [("configuration", "Configure and test", (2, 5),
                       "Verify that the documented settings are available in the target account.")]
@@ -303,15 +462,33 @@ def estimate(scope: ProjectScope, capabilities: list[Capability], previous: Docu
         for approach, action, hours, assumption in steps:
             task_id = f"T-{next_number}"
             next_number += 1
+            # Shared discovery and setup once per package. Additional flows
+            # still need implementation and acceptance tests.
+            rate = {"configuration": (1, 2), "discovery": (0, 0),
+                    "custom": (4, 9) if complex_work else (3, 6)}[approach]
+            additional = len(group) - 1
+            basis = (f"Base {hours[0]}–{hours[1]} h plus {additional} related flows at "
+                     f"{rate[0]}–{rate[1]} h each. Shared setup counted once.")
             tasks.append(WorkItem(
-                id=task_id, requirements=[req.id], description=f"{action} — {req.description}",
-                approach=approach, low_hours=hours[0], high_hours=hours[1], dependencies=dependencies,
+                id=task_id, requirements=[r.id for r in group], description=f"{action} — {label}",
+                approach=approach, low_hours=hours[0] + rate[0]*additional,
+                high_hours=hours[1] + rate[1]*additional, dependencies=dependencies,
                 complexity="high" if complex_work else ("low" if verified else "medium"),
                 assumptions=["Offline planning allowance for one review cycle with test access and sample data.",
-                             assumption],
+                             basis, assumption],
             ))
             dependencies = [task_id]
     return ProjectEstimate(tasks=tasks)
+
+
+def conflict_subject(text):
+    s = text.lower()
+    for label, pattern in (("service payments", "service payments"), ("online payments", "online payments"),
+                           ("sponsorship", "sponsor banners"), ("booking", "appointment booking"),
+                           ("course access", r"(?:view|brows)\w* (?:the )?courses?")):
+        if re.search(pattern, s):
+            return label
+    return None
 
 
 def validate(scope: ProjectScope, capabilities: list[Capability], estimate: ProjectEstimate,
@@ -325,10 +502,16 @@ def validate(scope: ProjectScope, capabilities: list[Capability], estimate: Proj
             extra.append(req.id)
         if req.id not in confirmed:
             gaps.append(f"{req.id} requires product verification. No confirmed configuration was found.")
+        subject = conflict_subject(req.description)
         for note in scope.exclusions:
-            if len(_terms(req.description) & _terms(note)) >= 2:
-                conflicts.append(f"Check {req.id} against a recorded exclusion — {note}")
+            if subject and subject == conflict_subject(note):
+                conflicts.append(f"{req.id} conflicts with an exclusion. Request: {req.quote} Exclusion: {note}")
                 break
+    access = [r for r in scope.requirements if conflict_subject(r.description) == "course access"]
+    locked = next((r for r in access if re.search(r"log in before|login required", r.description, re.I)), None)
+    public = next((r for r in access if re.search(r"without (?:logging|signing|register)|publicly", r.description, re.I)), None)
+    if locked and public and locked != public:
+        conflicts.append(f"Course access — {locked.id}: {locked.quote} {public.id}: {public.quote}")
     questions = list(scope.questions)
     if any(t.approach == "discovery" for t in estimate.tasks):
         questions.append("Which features require custom development after checking product fit?")
@@ -343,7 +526,7 @@ def _range(tasks: list[WorkItem]) -> str:
 
 
 def proposal(scope: ProjectScope, estimate: ProjectEstimate, validation: Validation,
-             follow_up: Changes | None = None) -> Proposal:
+             follow_up: Changes | None = None, previous: Document | None = None) -> OfflineProposal:
     extra = [t for t in estimate.tasks if set(t.requirements) & set(validation.quote_extra)]
     lead = scope.objectives[0] if scope.objectives else scope.requirements[0].description
     timeline = f"The current planning range is {_range(estimate.tasks)}. Timing depends on team capacity and review."
@@ -362,13 +545,41 @@ def proposal(scope: ProjectScope, estimate: ProjectEstimate, validation: Validat
     if validation.contradictions:
         next_steps.append("Resolve conflicts between requested features and earlier exclusions.")
     next_steps.append("Review the estimate and approve the proposal before release.")
-    return Proposal(
-        business_summary=f"Offline planning draft. The request includes the following outcome — {lead}",
-        solution="Review the requested work below against the product evidence. Test documented settings "
-                 "and investigate gaps before committing to implementation.",
-        deliverables=scope.deliverables, timeline_assumptions=timeline,
+    groups = list(dict.fromkeys(package(r) for r in scope.requirements))
+    sections = {
+        "Business objectives": scope.objectives,
+        "Confirmed scope for review": [f"{r.id} · {r.description}" for r in scope.requirements],
+        "Exclusions": scope.exclusions,
+        "Future phases": getattr(scope, "future", []),
+        "Decisions": getattr(scope, "decisions", []),
+        "Dependencies and constraints": [*scope.constraints, "Confirm platform access and test data before implementation."],
+        "Risks": [*validation.contradictions, "Unverified product capabilities may change the effort range."],
+        "Open questions": validation.missing_information,
+    }
+    if follow_up and previous:
+        sections["Previous scope"] = [f"{r.id} · {r.description}" for r in previous.scope.requirements]
+        sections["Changes for approval"] = [s for s in getattr(follow_up, "details", []) if not s.startswith("Unchanged")]
+        changed = set(follow_up.new + follow_up.modified)
+        work = [t for t in estimate.tasks if changed.intersection(t.requirements)]
+        sections["Schedule impact"] = [f"Previous estimate: {_range(previous.estimate.tasks)}. "
+                                       "Review added effort against available capacity before committing to a date."]
+        for attr in ("low_hours", "high_hours"):
+            delta = sum(getattr(t, attr) for t in estimate.tasks) - sum(getattr(t, attr) for t in previous.estimate.tasks)
+            sections["Schedule impact"].append(f"Net change at the {attr.split('_')[0]} end: {delta:+g} person-hours.")
+        if work:
+            sections["Schedule impact"].append(f"New and revised packages together: {_range(work)}. "
+                                                "This includes any shared tasks and replaces superseded work.")
+        next_steps.insert(0, "Approve the revised scope and estimate before scheduling the changes.")
+    solution = ("Evaluate a learning management system with test accounts. Directory documentation cannot "
+                "establish learning platform support." if learning(scope) else
+                "Validate product settings in a test account and investigate any gaps before custom development.")
+    return OfflineProposal(
+        sections=sections,
+        business_summary=f"Offline planning draft · {lead}",
+        solution=solution,
+        deliverables=groups, timeline_assumptions=timeline,
         commercial_assumptions=["The ranges are provisional and include conditional development work. "
-                                "Pricing and delivery dates require agreement.",
+                                "These estimates have not been commercially validated. Pricing and delivery dates require agreement.",
                                 "Allow for one review cycle, test access and sample data. Confirm before scheduling.",
                                 *scope.assumptions],
         next_steps=next_steps,

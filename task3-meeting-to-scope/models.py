@@ -68,6 +68,21 @@ class Scope(ProjectScope):
     requirements: list[Requirement] = Field(max_length=40)
 
 
+# Keep local evidence out of the live provider's JSON schema. Required extension
+# fields distinguish new offline documents from unmodified legacy snapshots.
+class OfflineRequirement(Requirement):
+    phase: Text
+    confirmation: Text
+    source_version: int = Field(ge=1)
+    evidence: list[Text]
+
+
+class OfflineScope(ProjectScope):
+    requirements: list[OfflineRequirement | Requirement] = Field(max_length=120)
+    future: list[Text]
+    decisions: list[Text]
+
+
 class Source(BaseModel):
     title: str
     url: str
@@ -138,12 +153,21 @@ class Changes(Strict):
     removed: list[ReqId]
 
 
+class OfflineChanges(Changes):
+    details: list[str]
+    deferred: list[ReqId]
+
+
+class OfflineProposal(Proposal):
+    sections: dict[str, list[str]]
+
+
 class Document(Strict):
-    scope: ProjectScope
+    scope: OfflineScope | ProjectScope
     capabilities: list[Capability]
     estimate: ProjectEstimate
-    proposal: Proposal
-    changes: Changes
+    proposal: OfflineProposal | Proposal
+    changes: OfflineChanges | Changes
     validation: Validation
 
 
@@ -185,4 +209,4 @@ class MeetingDetail(MeetingSummary):
     transcript: Transcript
     document: Document | None
     history: list[HistoryItem]
-    previous_requirements: list[Requirement]
+    previous_requirements: list[OfflineRequirement | Requirement]

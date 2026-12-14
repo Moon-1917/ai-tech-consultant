@@ -30,7 +30,8 @@ def health():
 
 @app.get("/processing-modes")
 def processing_modes():
-    return {"processing_modes": ["offline", "live"], "trash": True, "expected_version": True}
+    return {"processing_modes": ["offline", "live"], "trash": True, "expected_version": True,
+            "regenerate": True}
 
 
 @app.post("/meetings", status_code=201, response_model=MeetingDetail)
@@ -65,14 +66,14 @@ async def process(meeting_id: str, options: ProcessingOptions = ProcessingOption
     if mode and "mode" in options.model_fields_set and options.mode != mode:
         raise HTTPException(422, "Conflicting meeting processing modes.")
     selected = mode or options.mode
-    transcript, base, agreed, lease = store.begin(meeting_id, selected)
+    transcript, base, agreed, version, lease = store.begin(meeting_id, selected)
 
     async def progress(label: str):
         store.progress(meeting_id, lease, label)
 
     try:
         if selected == "offline":
-            document = await produce_offline(transcript, base, agreed, progress)
+            document = await produce_offline(transcript, base, agreed, progress, version=version)
         else:
             document = await produce(transcript, base, agreed, progress,
                                      checkpoints=store.Checkpoints(meeting_id, lease))
@@ -88,6 +89,26 @@ async def process(meeting_id: str, options: ProcessingOptions = ProcessingOption
     if not store.finish(meeting_id, lease, "draft", document=document):
         raise HTTPException(409, "A newer processing attempt completed")
     return store.detail(meeting_id)
+
+
+@app.post("/meetings/{meeting_id}/regenerate", response_model=MeetingDetail)
+async def regenerate(meeting_id: str, body: MeetingAction):
+    """Build an offline candidate without changing the saved meeting during processing."""
+    with store.connection() as db:
+        inputs = store.regeneration_inputs(db, meeting_id, body.revision)
+    transcript, version, base, agreed = inputs
+    previous = Document.model_validate_json(base) if base else None
+    stage = "Starting"
+
+    async def progress(label: str):
+        nonlocal stage
+        stage = label
+
+    try:
+        candidate = await produce_offline(transcript, previous, agreed, progress, version=version)
+    except WorkflowError as exc:
+        raise HTTPException(exc.status_code, f"{stage} failed. {exc} Saved revision unchanged.") from None
+    return store.save_regeneration(meeting_id, body.revision, inputs, candidate)
 
 
 @app.post("/meetings/{meeting_id}/review", response_model=MeetingDetail)
@@ -123,6 +144,11 @@ def export(meeting_id: str, kind: Literal["scope", "estimate", "proposal"]):
             f"{r.id}. {r.description} ({r.kind}). Acceptance: {r.acceptance}" for r in doc.scope.requirements])
         for key in ["deliverables", "constraints", "assumptions", "exclusions", "questions"]:
             lines += section(key.title(), getattr(doc.scope, key))
+        for key in ("future", "decisions"):
+            if getattr(doc.scope, key, None):
+                lines += section(key.title(), getattr(doc.scope, key))
+        if hasattr(doc.changes, "details"):
+            lines += section("Change evidence", doc.changes.details)
         lines += section("Product evidence", [
             f"{c.requirement_id}: {c.answer} " + " ".join(s.url for s in c.sources)
             for c in doc.capabilities])
@@ -139,6 +165,8 @@ def export(meeting_id: str, kind: Literal["scope", "estimate", "proposal"]):
     else:
         p = doc.proposal
         lines += [p.business_summary, "", p.solution, ""]
+        for title, values in getattr(p, "sections", {}).items():
+            lines += section(title, values)
         lines += section("Deliverables", p.deliverables)
         lines += ["## Estimated timeline", "", p.timeline_assumptions, ""]
         lines += section("Commercial assumptions", p.commercial_assumptions)
